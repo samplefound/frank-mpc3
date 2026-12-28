@@ -1,0 +1,118 @@
+{
+  "name": "Frank",
+  "_comment": "Mirrors PARAM_NAME[] in generate_vst.c. The list order is the VST parameter index: never reorder, only append, or saved projects load the wrong values. The page is written by tools/make_skin.py and tools/make_art.py from tools/layout.py.",
+  "params": [
+    {
+      "key": "groove",
+      "name": "Groove",
+      "positions": 100
+    },
+    {
+      "key": "feel",
+      "name": "Feel",
+      "zones": [
+        "Mechanical",
+        "Rigid",
+        "Loose",
+        "Sloppy",
+        "Drunk"
+      ]
+    },
+    {
+      "key": "kick_take",
+      "name": "Kick Take",
+      "positions": 100,
+      "zero": "Original"
+    },
+    {
+      "key": "snare_take",
+      "name": "Snare Take",
+      "positions": 100,
+      "zero": "Original"
+    },
+    {
+      "key": "hats_take",
+      "name": "Hats Take",
+      "positions": 100,
+      "zero": "Original"
+    },
+    {
+      "key": "ghosts_take",
+      "name": "Ghosts Take",
+      "positions": 100,
+      "zero": "Original"
+    },
+    {
+      "key": "kick_density",
+      "name": "Kick Density",
+      "zones": [
+        "Sparsest",
+        "Sparser",
+        "Sparse",
+        "As played",
+        "Busy",
+        "Busier",
+        "Busiest"
+      ]
+    },
+    {
+      "key": "snare_density",
+      "name": "Snare Density",
+      "zones": [
+        "Sparsest",
+        "Sparser",
+        "Sparse",
+        "As played",
+        "Busy",
+        "Busier",
+        "Busiest"
+      ]
+    },
+    {
+      "key": "hats_density",
+      "name": "Hats Density",
+      "zones": [
+        "Sparsest",
+        "Sparser",
+        "Sparse",
+        "As played",
+        "Busy",
+        "Busier",
+        "Busiest"
+      ]
+    },
+    {
+      "key": "ghosts_density",
+      "name": "Ghosts Density",
+      "zones": [
+        "Sparsest",
+        "Sparser",
+        "Sparse",
+        "As played",
+        "Busy",
+        "Busier",
+        "Busiest"
+      ]
+    },
+    {
+      "key": "kick_mute",
+      "name": "Kick Mute",
+      "button": true
+    },
+    {
+      "key": "snare_mute",
+      "name": "Snare Mute",
+      "button": true
+    },
+    {
+      "key": "hats_mute",
+      "name": "Hats Mute",
+      "button": true
+    },
+    {
+      "key": "ghosts_mute",
+      "name": "Ghosts Mute",
+      "button": true
+    }
+  ]
+}
