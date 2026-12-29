@@ -17,22 +17,36 @@ It needs a stock MPC on MPC OS 3.10.1 or later: switch on two preferences and co
 
 ## What it needs
 
-- **An MPC on MPC OS 3.10.1 or later.** Tested on an MPC Live III on 3.11, which takes the 64-bit build. The 32-bit build, for the MPC One, One+, Live, Live II, X, Key and Force, is in the same folder and has not been tried on 3.10.1 or later. The MPC Sample loads effects only, so Frank does not run on it.
+- **An MPC on MPC OS 3.10.1 or later.** Tested on 3.11 on an MPC Live III, which takes the 64-bit build, and an MPC One+, which takes the 32-bit build. Both are in the same folder. The 32-bit build is also the one for the MPC One, Live, Live II, X, Key and Force. No model besides those two has been tried. The MPC Sample loads effects only, so Frank does not run on it.
 - Kits built with [KB](https://samplefound.com/kb) (called Assemble until December 2026) 1.1 or later, or any kit on Akai's chromatic pad note map, where pad A01 is note 36 and each pad after it one higher. Each role goes out as the note that map gives its pad, so a KB kit plays the kick on the kick pad with no setup. A kit made by an earlier Assemble carries Akai's stock map instead, which scatters the drums, so export it again from the current KB.
 
 ## Install
 
 1. From the [Releases](https://github.com/samplefound/frank-mpc3/releases) page, download `Frank-<version>-mpc-sdk.zip` and unpack it. It holds one folder, `Sample Found - VST - Frank`. To check the download first, put the `.sha256` file beside it and run `shasum -a 256 -c Frank-<version>-mpc-sdk.zip.sha256`.
 2. On the MPC, open **Preferences > Enhancements (Beta)** and turn on **Enable Enhancements** and **External Plugin Support**.
-3. Copy the whole folder into a folder named `VST2 Plugins` at the top of one of the MPC's drives. It was tested on the Live III's internal drive. Akai says a USB stick or SD card works too, which is untried here.
-4. Save your project and restart the MPC. Frank is then in the plugin browser under **External Plugins**.
+3. Copy the whole folder into a folder named `VST2 Plugins` at the top of one of the MPC's drives. Two ways to do that:
+   - **A USB stick or SD card:** on a computer, make a folder named `VST2 Plugins` at the top of it and copy Frank's folder in. Put it in the MPC and leave it in, since the MPC loads Frank from there. On the One+, Frank was tested from a USB stick formatted as FAT32, with the files copied to it over the network, and it loaded again after the One+ was switched off and on. Copying them on from a computer and using an SD card haven't been confirmed here. If Frank isn't listed or won't load, try the internal drive. Akai's guide says the MPC's own file browser can copy the folder across, which is untried here too.
+   - **Over the network, the way Frank was tested on the Live III:** this needs some experience with SSH, so use a stick or card if you have none. Turn on Akai's developer mode ([Akai's guide](https://github.com/inmusic-software/mpc-plugin-builder-sdk/blob/main/docs/install-and-test.md) says how) and copy the folder to `/nvme/VST2 Plugins`, the internal drive of a Live III. Developer mode lets anyone on the same network into the MPC with no password, so use a network you trust and turn it off afterward.
+4. Save your project and restart the MPC. Frank should then be in the plugin browser under **External Plugins**.
 
-**To update,** replace the folder with the new one and restart the MPC. **To remove Frank,** delete the folder and restart. `CHANGELOG.md` says what changed in each version.
+## Updating and removing
+
+**To update:**
+
+1. **Save your project.** The next steps close it, and anything unsaved is lost.
+2. **If Frank is on a USB stick or SD card,** turn the MPC off and take the stick or card out. On a computer, delete the old `Sample Found - VST - Frank` folder from `VST2 Plugins` and copy the new one in. Put it back and turn the MPC on. If Frank isn't listed then, see step 3 of Install.
+3. **If Frank is on the internal drive,** open a new, empty project so the MPC isn't using Frank. Delete the old folder, copy the new one in, and restart the MPC. Don't copy over the old folder while a project with Frank in it is open, since that could crash the MPC's software.
+
+To keep the old version, move its folder somewhere outside `VST2 Plugins` instead of deleting it.
+
+**To remove Frank,** first record any grooves you want to keep, in every project that uses Frank, since they can't play once the folder is gone. Then follow the steps above without copying a new folder in. What the MPC shows when it opens a project that used Frank hasn't been tested. Save that project under a second name first, and don't save over the original while Frank is missing.
+
+[CHANGELOG.md](https://github.com/samplefound/frank-mpc3/blob/main/CHANGELOG.md) says what changed in each version.
 
 ## Setting it up in a project
 
-1. **Menu > Preferences > MIDI / Sync:** turn **Track** on for **Frank MIDI Out**. It only appears once Frank is on a track.
-2. Put **Frank** on a track of its own. Open the channel strip (eye icon), then **Track** (three bars), and set **MIDI Input** to anything except **All** or **Frank MIDI Out**, so it never hears itself.
+1. Put **Frank** on a track of its own. Open the channel strip (eye icon), then **Track** (three bars), and set **MIDI Input** to anything except **All** or **Frank MIDI Out**, so it never hears itself.
+2. **Menu > Preferences > MIDI / Sync:** turn **Track** on for **Frank MIDI Out**. It only appears once Frank is on a track.
 3. On the drum track, set **MIDI Input** to **Frank MIDI Out** and **Monitor** to **In**.
 4. Press **Play**. The groove plays the drum track and loops every two bars.
 
@@ -50,7 +64,7 @@ A page of its own, with the groove on a screen, a column for each drum, and Fran
 | Density (per drum) | 3 | Sparsest to Busiest in seven zones: thins that drum's pattern, keeping its most typical hits, or fills it where that drum most often plays |
 | Mute (per drum) | none | Reads **Playing** in the drum's color, or **Muted** over hatching. Silences the drum without changing the groove. Page buttons only, so an accidental Q-Link touch cannot toggle one |
 
-Choosing a new groove puts every take, density and mute back to its default. Hats covers whatever keeps time: both hi-hats, and the pedal hat where a groove uses it. Ghosts covers the ghost kick and ghost snare. It sends on MIDI channel 1, and every setting is saved with the project. Touching a Q-Link without turning it changes nothing.
+Choosing a new groove puts every take, density and mute back to its default. Hats covers whatever keeps time: both hi-hats, and the pedal hat where a groove uses it. Ghosts covers the ghost kick and ghost snare. It sends on MIDI channel 1, and every setting is saved with the project. Touching a Q-Link without turning it changes nothing, with one exception: on groove 2 or 99, touching Groove's can put every take, density and mute back to its default.
 
 ## Punch-ins
 
@@ -58,9 +72,11 @@ Select Frank's track and hold a pad: the groove changes while you hold it, and g
 
 **Set Pad Perform to Notes, in C major.** The punch-ins need both. Chromatic and Pad Perform's other modes don't work, even in C major.
 
+**Tap A04 once before you use A15 or A16,** after opening a project or changing pad banks. Those two pads send the same notes as the next bank's A01 and A02, and until Frank hears another pad he can take them for Hold and Drop.
+
 **Punch in first, then choose your key.** The idea is to record Frank and your punch-ins onto the drum track, then set the project to the key and scale you want. By then the take is ordinary drum notes, so the change doesn't touch it.
 
-**On any other setting, the pads and this table stop matching.** The MPC has one Pad Perform setting for the whole project, and a plugin can't read it. In another mode, key or scale a pad can set off a different effect from the one listed, or none at all. The groove itself keeps playing as before, and setting **Pad Perform** back to Notes and C major puts the pads right again.
+**On any other setting, the pads and this table stop matching.** The MPC has one Pad Perform setting for the whole project, and a plugin can't read it. In another mode, key, scale or octave a pad can set off a different effect from the one listed, or none at all. The groove itself keeps playing as before, and setting **Pad Perform** back to Notes, C major and the octave it started on puts the pads right again.
 
 | Pad | Effect | What it does |
 |---|---|---|
@@ -102,13 +118,14 @@ From there MPC's own editor takes over.
 
 ## Limits
 
-- **The groove is two bars.** A sequence shorter than that restarts it early.
+- **The groove is two bars of 4/4.** In another time signature it won't line up with the MPC's bars, and a sequence shorter than two bars restarts it early.
+- **Two Franks have a MIDI port each.** They are named in the order they load: `Frank MIDI Out`, then `Frank MIDI Out 2`. If you remove the first, the second takes the name `Frank MIDI Out` the next time the project is opened, so set its drum track's **MIDI Input** to that.
 - **Notes land on MPC's 128-sample audio blocks,** about 3 ms at 44.1 kHz, and reach the drum track about one block later.
 - **Flam's grace hit goes out 25 ms ahead of its snare,** so pressing Flam within 25 ms of a snare misses that one snare's grace, and letting go that close leaves it.
 
 ## Build it yourself
 
-Not needed to install a release. It needs Docker and `python3`.
+Not needed to install a release. The files named here are in [the source](https://github.com/samplefound/frank-mpc3), not in the download. It needs Docker and `python3`.
 
 ```bash
 vst/build.sh
@@ -120,7 +137,7 @@ That runs the offline test first (every note checked against the groove at all f
 
 ## Issues and pull requests
 
-**Pull requests are not being accepted yet.** The bug report form is for bugs you can make happen again and for security problems. It asks for your MPC, its firmware and, if you can reach it, Frank's log, which is `/tmp/generate-vst.log` on the MPC and takes Akai's developer mode to read. Developer mode lets anyone on the same network into the MPC with no password, so turn it off again afterwards. Reports are read, and a reply isn't promised.
+**Pull requests are not being accepted yet.** The bug report form is for bugs you can make happen again and for security problems. It asks for your MPC, its firmware and, if you can reach it, Frank's log, which is `/tmp/generate-vst.log` on the MPC and takes Akai's developer mode to read. Developer mode lets anyone on the same network into the MPC with no password, so turn it off again afterward. Reports are read, and a reply isn't promised.
 
 ## Credits
 
@@ -134,4 +151,4 @@ The groove statistics are adapted from the [Groove MIDI Dataset](https://magenta
 
 Grooves you make with it are yours.
 
-The Sample Found name, its mark and Frank's glyph are not covered by the license. The fonts in `fonts/` are under the SIL Open Font License, not this one.
+The Sample Found name, its mark and Frank's glyph are not covered by the license. The fonts in the source's `fonts/` are under the SIL Open Font License, not this one.
