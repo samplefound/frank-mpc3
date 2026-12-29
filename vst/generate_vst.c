@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #ifndef HOST_TEST
 #include <alsa/asoundlib.h>   /* types and macros only: the library itself is opened at run time */
 #include <dlfcn.h>
@@ -83,7 +84,7 @@ enum { effFlagsCanReplacing = 1 << 4, effFlagsProgramChunks = 1 << 5, effFlagsIs
 #define PLUG_NAME "Frank"
 #define PLUG_VENDOR "Sample Found"
 #define PLUG_UID 0x5346476e /* 'SFGn' */
-#define PLUG_VERSION 10600  /* 1.6.0: major x 10000 + minor x 100 + patch */
+#define PLUG_VERSION 10601  /* 1.6.1: major x 10000 + minor x 100 + patch */
 
 /* ---- parameters: the VST index is the position, so never reorder, only append ---------------
  * Saved projects store values by index, and Q-Links follow the same order. vst/params.json
@@ -233,9 +234,9 @@ enum { V_PLAIN, V_FILL_ALL, V_FILL_NOHATS, V_FILL_HATS, V_STRIP, V_HALF, NVAR };
 #define MAX_PEND 512
 #define MAX_SLOT_HITS 80
 /* The pads' notes on a plugin track, as Render reads them (measured on an MPC One+):
- * C major upward from a C, A01 on the C, moving in steps of two octaves, from 48 in a new project. */
+ * C major upward from a C, A01 on the C, each pad bank two octaves above the last: 24, 48, 72 and 96 on
+ * MPC OS 3.11.0 (Pad Perform's C0, C2, C4 and C6). */
 #define LAYOUT_SPAN 24
-#define LAYOUT_BASE 48
 static const int8_t WHITE_DEGREE[12] = {0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6};
 /* Render's echo guard. MPC can route Generate MIDI Out into the selected track, and with the pads
  * on C major from 24 a kick on note 40 reads as A10, so Generate could punch in Fill on itself. A note
@@ -276,6 +277,13 @@ typedef struct {
 } state_v3_t;
 
 typedef struct {
+    int index, take[NDRUM], dens[NDRUM], mute[NDRUM];
+    float drums[NPARAMS];
+    int64_t at;                      /* ms, 0 = nothing to go back to */
+    char reset;                      /* the end counted as a new groove and put the drums back */
+} back_t;
+
+typedef struct {
     AEffect fx;
     audioMasterCallback master;
     /* message side: owns the groove */
@@ -290,6 +298,9 @@ typedef struct {
     state_t chunk;
     /* handoff to the audio side */
     pthread_mutex_t lock;
+    pthread_mutex_t edit;            /* one control change at a time, whichever thread MPC sends it on */
+    back_t back;                     /* what Groove's last sudden end replaced (see setParameter) */
+    int64_t opening;                 /* until when an exact end on Groove may be the project's own value (see go_back) */
     lists_t pending;
     int have_pending;
     /* audio side */
@@ -316,7 +327,7 @@ typedef struct {
     struct { int32_t delta; uint8_t st, note, vel; } in[MAX_IN];
     int nin;
     uint8_t pressed[128];            /* the pad a held note pressed, 255 for none */
-    int pad_base;                    /* the pads' two-octave block, as Render reads it */
+    int pad_base;                    /* the pads' two-octave block, as Render reads it; -1 before any pad */
     uint64_t now;                    /* samples, at this block's start */
     uint8_t echo_on[128], echo_off[128], echo_vel[128];
     uint64_t echo_until[128];
@@ -334,13 +345,16 @@ typedef struct {
 enum { T_START, T_JUMP, T_STOP, T_PAD };
 
 /* ---- diagnostics: rare events only, never per block ------------------------------------ */
+#define LOG_PATH "/tmp/generate-vst.log"
+#define LOG_MAX (1024 * 1024)   /* since 1.6.1: every play, stop, jump and early pad press writes a line */
 static void logf_(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void logf_(const char *fmt, ...) {
 #ifdef HOST_TEST
     (void)fmt;
 #else
     static FILE *g_log;
-    if (!g_log) g_log = fopen("/tmp/generate-vst.log", "a");
+    if (!g_log) g_log = fopen(LOG_PATH, "a");
+    if (g_log && ftell(g_log) > LOG_MAX) { if (ftruncate(fileno(g_log), 0)) { } fseek(g_log, 0, SEEK_END); }   /* full: start over */
     if (!g_log) return;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -869,7 +883,23 @@ static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
  *
  * MPC restores a project by sending each knob its saved value right after creating the plugin,
  * not through the saved chunk, so a knob's first value is always taken: 0.4 ignored a saved
- * Groove as a touch, since it was far from the random groove a new instance starts on. */
+ * Groove as a touch, since it was far from the random groove a new instance starts on.
+ *
+ * TWO SUDDEN ENDS STILL GET THROUGH ON GROOVE, and until 1.6.0 each could cost the takes, densities
+ * and mutes, since a new groove puts them back. On groove 2 or 99 a touch's 0 or 1 is a click away,
+ * so it reads as a turn to groove 1 or 100. And MPC writes only the values that differ from a new
+ * instance's, then sets parameter 0 to its far end and back (read from Wren's log, MPC OS 3.11.0), so
+ * a project saved on the very groove a new instance arrives on gives Groove that false end as its
+ * first value. Neither can be told from a real move until the next value comes. So since 1.6.1 an
+ * exact end remembers what it replaced, and a return to that groove within END_MS puts it all back.
+ * MPC is told at once of the reset and of its undoing, so its own copies are never behind. */
+#define END_MS 1000
+static int64_t ms_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 static int touch_spike(float n, float current) {
     return (n == 0.0f || n == 1.0f) && fabsf(n - current) > 0.015f;
 }
@@ -946,8 +976,34 @@ static void reset_drums(gen_t *g) {
     build_play(g);
 }
 
+/* Groove is back where a sudden end took it from, in time: the drums as they were. */
+static void go_back(gen_t *g, float n) {
+    int untouched = g->back.reset;   /* a drum set by hand meanwhile stays as set */
+    for (int d = 0; d < NDRUM; d++) untouched &= !g->take[d] && g->dens[d] == DENS_PLAYED && !g->mute[d];
+    if (untouched) {
+        memcpy(g->take, g->back.take, sizeof g->take);
+        memcpy(g->dens, g->back.dens, sizeof g->dens);
+        memcpy(g->mute, g->back.mute, sizeof g->mute);
+        memcpy(g->raw + P_TAKE0, g->back.drums + P_TAKE0, sizeof g->raw - P_TAKE0 * sizeof *g->raw);
+        for (int i = P_TAKE0; i < NPARAMS; i++) g->report[i] = 1;
+    }
+    /* Or it was no way back: a project saved on groove 1, opened by an instance that arrived on 100, sends
+     * 0, then the false end 1, then 0 again. So if Groove had only just had its first value, one more end is
+     * taken as another first value rather than as a touch, and the last value sent always wins. */
+    if (!g->back.reset) g->opening = ms_now() + END_MS;
+    g->back.at = 0;
+    apply_param(g, P_GROOVE, n);     /* builds the groove with those drums */
+    publish(g);
+}
+
+static void set_param(gen_t *g, int32_t i, float n);
 static void setParameter(AEffect *e, int32_t i, float n) {
     gen_t *g = e->object;
+    pthread_mutex_lock(&g->edit);
+    set_param(g, i, n);
+    pthread_mutex_unlock(&g->edit);
+}
+static void set_param(gen_t *g, int32_t i, float n) {
     tflush(g);
     if (i >= P_LANE0 && i < NHOST) {   /* a lane is the plugin's to set: keep it, and say so */
         if (clamp01(n) != g->lane_raw[i - P_LANE0]) g->lane_report[i - P_LANE0] = 1;
@@ -965,6 +1021,15 @@ static void setParameter(AEffect *e, int32_t i, float n) {
     n = clamp01(n);
     int first = !g->seen[i];
     g->seen[i] = 1;
+    if (i == P_GROOVE && (n == 0.0f || n == 1.0f) && n != g->raw[i] && g->opening > ms_now()) first = 1;
+    if (i == P_GROOVE && !first && g->back.at) {
+        int in_time = ms_now() - g->back.at < END_MS;
+        if (in_time && (int)lroundf(n * (GROOVES - 1)) == g->back.index) {
+            if (g->nlog < 60) { g->nlog++; logf_("%s %.6f back from an end", PARAM_NAME[i], n); }
+            go_back(g, n);
+            return;
+        }
+    }
     /* A mute is a button and legitimately sends exactly 0 or 1, so only the knobs are filtered. */
     if (i < P_MUTE0 && !first && touch_spike(n, g->raw[i])) {
         if (g->nlog < 60) { g->nlog++; logf_("%s %.6f ignored as a touch", PARAM_NAME[i], n); }
@@ -972,8 +1037,19 @@ static void setParameter(AEffect *e, int32_t i, float n) {
         return;
     }
     if (g->nlog < 60) { g->nlog++; logf_("%s %.6f%s", PARAM_NAME[i], n, first ? " (restore)" : ""); }
+    if (i == P_GROOVE && n != g->raw[i]) g->back.at = 0;   /* a move of its own; the same end twice is still one end */
     int old = g->index;
+    back_t b = {.index = old};
+    if (i == P_GROOVE && (n == 0.0f || n == 1.0f)) {
+        memcpy(b.take, g->take, sizeof b.take);
+        memcpy(b.dens, g->dens, sizeof b.dens);
+        memcpy(b.mute, g->mute, sizeof b.mute);
+        memcpy(b.drums, g->raw, sizeof b.drums);
+        b.at = ms_now();
+        b.reset = !first;
+    }
     if (apply_param(g, i, n)) {
+        if (b.at) g->back = b;
         /* A new groove starts clean: takes to Original, densities to As played, mutes off, and
          * MPC told each new value so its knobs and buttons move with it. Settled
          * 2026-09-27. Not on a restore: MPC restores the knobs one by one after creating the
@@ -1149,13 +1225,18 @@ static void fx_up(gen_t *g, int k, double t) {
 }
 
 /* The pad a pressed note belongs to, 0 = A01, or -1 for a note the layout never sends: Render's
- * pad_of. A03 to A14 name their pad outright and move the block the ambiguous four are read in. */
+ * pad_of. A03 to A14 name their pad outright and move the block the ambiguous four are read in.
+ * Before any pad is heard, 48 is read as bank A's pad 15 and 96 as bank C's, the two banks where a
+ * Live III on MPC OS 3.11.0 has been seen to put a new project once Pad Perform is on Notes. It opens
+ * on Chromatic, from 48, so a pad tried before that must not settle the bank: a black key, which Notes
+ * in C major never sends, forgets it, and 96 is bank C's pad 15 after anything lower. */
 static int pad_of(gen_t *g, int note) {
     int o = note % LAYOUT_SPAN, block = note - o, deg = WHITE_DEGREE[o % 12];
-    if (deg < 0) return -1;
+    if (deg < 0) { g->pad_base = -1; return -1; }
     int pad = (o / 12) * 7 + deg;
     if (pad > 1) { g->pad_base = block; return pad; }
-    if (g->pad_base == block - LAYOUT_SPAN) return pad + 14;   /* A15 or A16 of the block below */
+    if ((g->pad_base < 0 && block == 48) || (g->pad_base < 72 && block == 96)) g->pad_base = block - LAYOUT_SPAN;
+    if (g->pad_base >= 0 && g->pad_base == block - LAYOUT_SPAN) return pad + 14;   /* A15 or A16 of the block below */
     g->pad_base = block;
     return pad;
 }
@@ -1262,12 +1343,16 @@ static void run(AEffect *e, float **out, int32_t n, int accumulate) {
         return;
     }
     double start = ti->ppqPos, rate = ti->tempo / 60.0 / g->sr, end = start + n * rate;
+    double from = g->next_ppq;   /* where the last block ended: MPC's own count can land a hair past it, and a hit
+                                  * between the two was dropped until 1.6.0 */
     if (!g->playing) {
+        from = start;
         tnote(g, T_START, start, ti->tempo);
         fx_clear(g);
         g->clk_off = 0;
         restart_slots(g, start);
     } else if (fabs(start - g->next_ppq) > 0.01) {   /* relocated or looped */
+        from = start;
         note_off_all(g);
         tnote(g, T_JUMP, g->next_ppq, start);
         g->clk_off += g->next_ppq - start;            /* the effects' clock runs on through the jump */
@@ -1304,7 +1389,7 @@ static void run(AEffect *e, float **out, int32_t n, int accumulate) {
     int nd = 0;
     for (int k = 0; k < g->npend;)
         if (g->pend[k].t < end) {
-            if (g->pend[k].t >= start && g->pend[k].t >= 0) due[nd++] = g->pend[k];
+            if (g->pend[k].t >= from && g->pend[k].t >= 0) due[nd++] = g->pend[k];
             g->pend[k] = g->pend[--g->npend];
         } else {
             k++;
@@ -1332,8 +1417,10 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
     case effOpen: return 1;
     case effClose:
         tflush(g);
+        note_off_all(g);   /* removed mid-hit: nothing is left sounding */
         port_close(g->port);
         pthread_mutex_destroy(&g->lock);
+        pthread_mutex_destroy(&g->edit);
         logf_("closed");
         free(g);
         return 1;
@@ -1421,6 +1508,8 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
             logf_("chunk rejected (%ld bytes)", (long)v);
             return 0;
         }
+        pthread_mutex_lock(&g->edit);
+        g->back.at = 0;
         if (old->version == 4 && v >= (intptr_t)sizeof(state_t)) {
             const state_t *s = p;
             for (int i = 0; i < NPARAMS; i++) apply_param(g, i, clamp01(s->raw[i]));
@@ -1431,11 +1520,13 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
             apply_param(g, P_FEEL, (stop + 0.5f) / NFEEL);
         } else {
             logf_("chunk rejected (version %d)", old->version);
+            pthread_mutex_unlock(&g->edit);
             return 0;
         }
         for (int i = 0; i < NPARAMS; i++) g->seen[i] = 1;
         publish(g);
         logf_("restored groove %d \"%s\"", g->index + 1, g->groove.name);
+        pthread_mutex_unlock(&g->edit);
         return 1;
     }
     default: return 0;
@@ -1448,6 +1539,11 @@ __attribute__((visibility("default"))) AEffect *VSTPluginMain(audioMasterCallbac
     g->master = master;
     g->sr = 44100;
     pthread_mutex_init(&g->lock, NULL);
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);   /* MPC can send a change on its audio thread */
+    pthread_mutex_init(&g->edit, &a);
+    pthread_mutexattr_destroy(&a);
     /* Like Generate, arrive on a groove rather than an empty grid, and a different one each time. */
     uint32_t t = (uint32_t)time(NULL) ^ (uint32_t)(uintptr_t)g ^ (uint32_t)clock();
     load_groove(g, (int)(t % GROOVES));
@@ -1461,7 +1557,7 @@ __attribute__((visibility("default"))) AEffect *VSTPluginMain(audioMasterCallbac
     build_play(g);
     publish(g);
     memset(g->pressed, 255, sizeof g->pressed);
-    g->pad_base = LAYOUT_BASE;
+    g->pad_base = -1;
     g->fx_code = g->fx_shown = 0;
     g->port = port_open();
     logf_("created on groove %d \"%s\"", g->index + 1, g->groove.name);

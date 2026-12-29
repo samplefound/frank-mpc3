@@ -29,7 +29,7 @@ import layout as at  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "vst", "build", "skin", "Sample Found - VST - Frank")
 STOCK = "/usr/share/Akai/Content/Synths"
-VERSION = "1.6.0.0"
+VERSION = "1.6.1.0"
 
 
 def argb(hex_rgb):

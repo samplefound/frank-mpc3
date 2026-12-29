@@ -17,7 +17,7 @@ It needs a stock MPC on MPC OS 3.10.1 or later: switch on two preferences and co
 
 ## What it needs
 
-- **An MPC on MPC OS 3.10.1 or later.** Tested on 3.11 on an MPC Live III, which takes the 64-bit build, and an MPC One+, which takes the 32-bit build. Both are in the same folder. The 32-bit build is also the one for the MPC One, Live, Live II, X, Key and Force. No model besides those two has been tried. The MPC Sample loads effects only, so Frank does not run on it.
+- **An MPC on MPC OS 3.10.1 or later.** Version 1.6.1 was tested on 3.11 on an MPC Live III, which takes the 64-bit build. The 32-bit build of 1.6.0 was tested on an MPC One+, and 1.6.1's hasn't been tried there yet. Both are in the same folder. The 32-bit build is also the one for the MPC One, Live, Live II, X, Key and Force. No model besides those two has been tried. The MPC Sample loads effects only, so Frank does not run on it.
 - Kits built with [KB](https://samplefound.com/kb) (called Assemble until December 2026) 1.1 or later, or any kit on Akai's chromatic pad note map, where pad A01 is note 36 and each pad after it one higher. Each role goes out as the note that map gives its pad, so a KB kit plays the kick on the kick pad with no setup. A kit made by an earlier Assemble carries Akai's stock map instead, which scatters the drums, so export it again from the current KB.
 
 ## Install
@@ -45,9 +45,9 @@ To keep the old version, move its folder somewhere outside `VST2 Plugins` instea
 
 ## Setting it up in a project
 
-1. Put **Frank** on a track of its own. Open the channel strip (eye icon), then **Track** (three bars), and set **MIDI Input** to anything except **All** or **Frank MIDI Out**, so it never hears itself.
+1. Put **Frank** on a track of its own. Press **Menu**, open **Track Mixer**, then **I/O**, and set his track's **MIDI Input** to anything except **All Ports** or **Frank MIDI Out**, so he never hears himself. In Main mode, tapping the track's number in the left column gets you to **I/O** too.
 2. **Menu > Preferences > MIDI / Sync:** turn **Track** on for **Frank MIDI Out**. It only appears once Frank is on a track.
-3. On the drum track, set **MIDI Input** to **Frank MIDI Out** and **Monitor** to **In**.
+3. In the same **I/O**, set the drum track's **MIDI Input** to **Frank MIDI Out** and **Monitor** to **In**.
 4. Press **Play**. The groove plays the drum track and loops every two bars.
 
 **Changing kits:** a kit saved in MPC 3's track format (`.xtd`, which most of Akai's own kits are) carries its own MIDI routing, so loading one from Browse onto the drum track resets **MIDI Input** to All Ports, and step 3 has to be done again. A kit in the older `.xpm` format is the sounds alone and leaves the routing as it was.
@@ -64,7 +64,7 @@ A page of its own, with the groove on a screen, a column for each drum, and Fran
 | Density (per drum) | 3 | Sparsest to Busiest in seven zones: thins that drum's pattern, keeping its most typical hits, or fills it where that drum most often plays |
 | Mute (per drum) | none | Reads **Playing** in the drum's color, or **Muted** over hatching. Silences the drum without changing the groove. Page buttons only, so an accidental Q-Link touch cannot toggle one |
 
-Choosing a new groove puts every take, density and mute back to its default. Hats covers whatever keeps time: both hi-hats, and the pedal hat where a groove uses it. Ghosts covers the ghost kick and ghost snare. It sends on MIDI channel 1, and every setting is saved with the project. Touching a Q-Link without turning it changes nothing, with one exception: on groove 2 or 99, touching Groove's can put every take, density and mute back to its default.
+Choosing a new groove puts every take, density and mute back to its default. The exception is a click from groove 2 to 1, or 99 to 100, and back within a second. That keeps them, because a touch on the Q-Link looks the same. Hats covers whatever keeps time: both hi-hats, and the pedal hat where a groove uses it. Ghosts covers the ghost kick and ghost snare. It sends on MIDI channel 1, and every setting is saved with the project. Touching a Q-Link without turning it changes nothing.
 
 ## Punch-ins
 
@@ -72,11 +72,13 @@ Select Frank's track and hold a pad: the groove changes while you hold it, and g
 
 **Set Pad Perform to Notes, in C major.** The punch-ins need both. Chromatic and Pad Perform's other modes don't work, even in C major.
 
-**Tap A04 once before you use A15 or A16,** after opening a project or changing pad banks. Those two pads send the same notes as the next bank's A01 and A02, and until Frank hears another pad he can take them for Hold and Drop.
+**Tap pad 4 once after you change pad banks,** after playing pads on Chromatic and then choosing Notes, and after opening a project on pad bank B or D. Pads 15 and 16 send the same notes as pads 1 and 2 of the next bank, so a plugin can't tell them apart until it hears one of the pads between. Frank expects a project to open on bank A or C, where Pad Perform shows C0 or C4 on the first pad once it is on Notes. A new project on an MPC Live III opens on Chromatic, on bank C.
 
 **Punch in first, then choose your key.** The idea is to record Frank and your punch-ins onto the drum track, then set the project to the key and scale you want. By then the take is ordinary drum notes, so the change doesn't touch it.
 
-**On any other setting, the pads and this table stop matching.** The MPC has one Pad Perform setting for the whole project, and a plugin can't read it. In another mode, key, scale or octave a pad can set off a different effect from the one listed, or none at all. The groove itself keeps playing as before, and setting **Pad Perform** back to Notes, C major and the octave it started on puts the pads right again.
+**On any other setting, the pads and this table stop matching.** The MPC has one Pad Perform setting for the whole project, and a plugin can't read it. In another mode, key, scale or octave a pad can set off a different effect from the one listed, or none at all. The groove itself keeps playing as before, and setting **Pad Perform** back to Notes, C major and the octave it started on, then tapping pad 4, puts the pads right again.
+
+The table names bank A's pads. The same places work on every pad bank.
 
 | Pad | Effect | What it does |
 |---|---|---|
@@ -122,6 +124,7 @@ From there MPC's own editor takes over.
 - **Two Franks have a MIDI port each.** They are named in the order they load: `Frank MIDI Out`, then `Frank MIDI Out 2`. If you remove the first, the second takes the name `Frank MIDI Out` the next time the project is opened, so set its drum track's **MIDI Input** to that.
 - **Notes land on MPC's 128-sample audio blocks,** about 3 ms at 44.1 kHz, and reach the drum track about one block later.
 - **Flam's grace hit goes out 25 ms ahead of its snare,** so pressing Flam within 25 ms of a snare misses that one snare's grace, and letting go that close leaves it.
+- **A pad hit at full velocity can be missed** if Frank played the same note number, also at full velocity, within the last 60 ms. He takes it for his own note coming back. With Full Level off it's rarer still.
 
 ## Build it yourself
 

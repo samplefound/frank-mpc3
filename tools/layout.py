@@ -31,7 +31,7 @@ TAKES, ZONES = 21, 7
 FRANK_BOX = (0, 53, 400, 302)
 # A drum's limb is one strip: the 21 takes, then the same 21 dimmed for a muted drum. The boxes are
 # in the picture's own 400 x 302, and hold every part drawn for that limb.
-LIMBS = [(200, 230, 70, 50), (228, 62, 100, 122), (138, 2, 126, 66), (78, 164, 70, 84)]
+LIMBS = [(200, 230, 70, 50), (74, 62, 100, 122), (138, 2, 126, 66), (256, 88, 68, 112)]
 LIMB_FRAMES = 2 * TAKES
 FACE = (72, 54, 256, 78)                        # the face and the sparks, one frame a Feel
 DIMMED = 0.7                                    # how far a muted drum's limb sinks into the ground

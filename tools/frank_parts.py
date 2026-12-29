@@ -32,7 +32,8 @@ def limb(drum, take, color=None, bg=BG):
             f'<path d="M207 244H230L234 258 262 264 252 267 262 274 236 271 224 274 206 273Z" fill="{c}"/>',                                                           # claw
         ][kind] + marks(st, 212, 235, 0, 4.5, 13, 0)
     if drum == "snare":
-        return f'<path d="M238 152 270 172 276 140" stroke="{c}" stroke-width="14" fill="none"/>' + marks(st, 254, 153, 6.5, 4, -6, 10) + [
+        # drawn for his other side and turned round, so he hits with the arm on the left of the screen, as on the OP-1 Field
+        return f'<g transform="matrix(-1 0 0 1 402 0)"><path d="M238 152 270 172 276 140" stroke="{c}" stroke-width="14" fill="none"/>' + marks(st, 254, 153, 6.5, 4, -6, 10) + [
             f'<path d="M276 140 304 90" stroke="{c}" stroke-width="7"/><circle cx="306" cy="87" r="8" fill="{c}"/>',                                                   # drumstick
             f'<path d="M276 140 290 96" stroke="{c}" stroke-width="8"/><path d="M268 78 314 92 309 110 263 96Z" fill="{c}"/>',                                          # hammer
             f'<path d="M276 140 288 106" stroke="{c}" stroke-width="7"/><path d="M274 80 270 100 303 111 311 92M294 84 287 104" stroke="{c}" stroke-width="6" fill="none"/>',   # fork
@@ -40,7 +41,7 @@ def limb(drum, take, color=None, bg=BG):
             f'<path d="M276 140 286 112" stroke="{c}" stroke-width="7"/><circle cx="292" cy="98" r="17" fill="{c}"/><circle cx="292" cy="98" r="11" fill="none" stroke="{bg}" stroke-width="3"/>',   # frying pan
             f'<path d="M276 140 284 118" stroke="{c}" stroke-width="7"/><path d="M272 82 268 100A17 17 0 0 0 301 111L307 93" stroke="{c}" stroke-width="11" fill="none" stroke-linecap="butt"/><path d="M263 90 279 95M297 100 313 105" stroke="{bg}" stroke-width="3" stroke-linecap="butt"/>',   # magnet
             f'<path d="M276 140 288 104" stroke="{c}" stroke-width="7"/><path d="M269 102Q276 78 296 84 316 90 306 114Z" fill="{c}"/>',                                  # plunger
-        ][kind]
+        ][kind] + "</g>"
     if drum == "hats":
         return f'<g fill="{c}">' + [
             f'<path d="M150 60Q201 40 252 60Z"/><path d="M150 40Q201 58 252 40Q201 22 150 40Z"/><path d="M201 30V18" stroke="{c}" stroke-width="5"/>',                  # cymbals
@@ -54,7 +55,8 @@ def limb(drum, take, color=None, bg=BG):
     if drum == "ghosts":
         eye = lambda x, y, r=3: f'<circle cx="{x}" cy="{y}" r="{r}" fill="{bg}"/>'
         body = lambda d: f'<path d="{d}" fill="{c}"/>'
-        return f'<path d="M140 202Q128 180 114 186" stroke="{c}" stroke-width="2.5" fill="none"/>' + [
+        # up beside his head on the right, on a string from the hand near_arm() holds out
+        return f'<path d="M282 193Q303 188 291 150" stroke="{c}" stroke-width="2.5" fill="none"/><g transform="translate(185 -72)">' + [
             body("M90 236V196A16 17 0 0 1 122 196V236L114 229 106 236 98 229Z") + eye(100, 197) + eye(112, 197),                                                      # plain
             body("M96 240V190A10 12 0 0 1 116 190V240L111 233 106 240 101 233Z") + eye(102, 193, 2.5) + eye(110, 193, 2.5),                                            # thin
             body("M88 238V176L98 187H114L124 176V238L115 230 106 238 97 230Z") + eye(106, 199, 5),                                                                  # one eye, ears
@@ -62,7 +64,7 @@ def limb(drum, take, color=None, bg=BG):
             body("M90 236V196A16 17 0 0 1 122 196V236L114 229 106 236 98 229Z") + f'<path d="M91 192 98 172 84 168 112 170 121 192Z" fill="{c}"/><circle cx="85" cy="171" r="5" fill="{c}"/><path d="M92 191H120" stroke="{bg}" stroke-width="2.5"/><path d="M96 201h7M109 201h7" stroke="{bg}" stroke-width="3"/>',   # nightcap
             body("M90 236V196A16 17 0 0 1 122 196V236L114 229 106 236 98 229Z") + body("M92 204 80 196 84 214 92 214ZM120 204 132 196 128 214 120 214Z") + eye(100, 197) + eye(112, 197),   # wings
             body("M86 238V194A10 12 0 0 1 106 192 10 12 0 0 1 126 194V238L116 230 106 238 96 230Z") + eye(96, 196) + eye(116, 196),                                    # two heads
-        ][kind] + f'<ellipse cx="106" cy="211" rx="3.5" ry="{4 if kind == 3 else 5}" fill="{bg}"/>' + marks(st, 102, 220, 0, 4, 8, 0)
+        ][kind] + f'<ellipse cx="106" cy="211" rx="3.5" ry="{4 if kind == 3 else 5}" fill="{bg}"/>' + marks(st, 102, 220, 0, 4, 8, 0) + "</g>"
     raise ValueError(drum)
 
 
@@ -76,7 +78,7 @@ def face(feel, p=PLUM, bg=BG):
 
 
 def body(p=PLUM, ink=INK, bg=BG):
-    """The coils, the floor, and all of Frank that no control changes. The near arm is apart, since the ghost hangs behind it."""
+    """The coils, the floor, and all of Frank that no control changes. The near arm is apart, since the ghost's string goes behind its hand."""
     coil = lambda x: "".join(f'<rect x="{x-20}" y="{y}" width="40" height="9" rx="4.5" fill="{p}"/>' for y in range(112, 250, 17)) + f'<rect x="{x-5}" y="92" width="10" height="170" fill="{p}"/><circle cx="{x}" cy="76" r="23" fill="{p}"/><rect x="{x-32}" y="258" width="64" height="14" rx="3" fill="{p}"/>'
     stitches = "".join(f'<path d="M196 {153+i*14}h10" stroke="{bg}" stroke-width="3"/>' for i in range(5))
     return (coil(50) + coil(350) + f'<path d="M0 276H400" stroke="{LINE}" stroke-width="3"/>'
@@ -87,4 +89,4 @@ def body(p=PLUM, ink=INK, bg=BG):
 
 
 def near_arm(ink=INK):
-    return f'<path d="M164 152 130 172 140 200" stroke="{ink}" stroke-width="13" fill="none"/>'
+    return f'<path d="M238 152 258 184 282 193" stroke="{ink}" stroke-width="13" fill="none"/>'

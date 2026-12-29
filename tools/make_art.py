@@ -152,7 +152,7 @@ def battery_strip(i):
 
 
 def limb_strip(i):
-    """Every take's part, then every one again dimmed. The ghost hangs behind the near arm, which is
+    """Every take's part, then every one again dimmed. The ghost's string goes behind the near hand, which is
     printed, so the arm's shape is cut out of it."""
     box = at.LIMBS[i]
     small = lambda im: im.resize((box[2], box[3]), Image.LANCZOS)

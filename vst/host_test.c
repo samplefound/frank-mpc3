@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "gen_stats.h"
 
 typedef struct AEffect AEffect;
@@ -65,7 +66,8 @@ static const char *const DENS_WORD[] = {"Sparsest", "Sparser", "Sparse", "As pla
 #define BLOCK_PPQ (N * TEMPO / 60.0 / SR)
 
 static VstTimeInfo ti;
-static int n_display, n_automate, last_automate_index = -1;
+static int n_display, n_automate, n_drums, last_automate_index = -1;   /* n_drums: takes, densities and mutes only */
+static float told[256];   /* the last value of each control the plugin told MPC, which MPC keeps as its own */
 static float last_automate_value;
 static int (*take_sent)(const sent_t **);
 static void (*clear_sent)(void);
@@ -79,7 +81,7 @@ static intptr_t host(AEffect *e, int32_t op, int32_t idx, intptr_t v, void *p, f
     (void)e; (void)v; (void)p;
     if (op == 7) return (intptr_t)&ti;
     if (op == 42) n_display++;
-    if (op == 0) { n_automate++; last_automate_index = idx; last_automate_value = o; }
+    if (op == 0) { n_automate++; told[idx & 255] = o; n_drums += idx >= P_TAKE0 && idx < NPARAMS; last_automate_index = idx; last_automate_value = o; }
     if (op == 1) return 2400;
     return 0;
 }
@@ -252,14 +254,15 @@ static const int FX_PAD[NFX] = {12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 1, 2};   
 static const char *const FX_NAME[NFX] = {"Roll, snare 16ths", "Roll, speeding up", "Roll, kick 16ths", "Flam",
     "Fill, every drum", "Fill, all but hats", "Fill, hats alone", "Strip", "Half-time", "Repeat 1/4", "Repeat 1/8", "Drop", "Cut"};
 #define HOLD 0
+#define BASE 48   /* two octaves above where Frank expects a new project: heard after a middle pad, below */
 static int pad_note(int pad, int base) { static const int maj[7] = {0, 2, 4, 5, 7, 9, 11}; return base + 12 * (pad / 7) + maj[pad % 7]; }
 static void midi(AEffect *fx, int st, int note, int vel) {
     VstMidiEvent m = {1, (int32_t)sizeof m, 0, 0, 0, 0, {(unsigned char)st, (unsigned char)note, (unsigned char)vel, 0}, 0, 0, 0, 0};
     VstEvents ev = {1, 0, {(VstEvent *)&m, NULL}};
     fx->dispatcher(fx, 25, 0, 0, &ev, 0);
 }
-static void pad_down(AEffect *fx, int pad) { midi(fx, 0x90, pad_note(pad, 48), 100); }
-static void pad_up(AEffect *fx, int pad) { midi(fx, 0x80, pad_note(pad, 48), 64); }
+static void pad_down(AEffect *fx, int pad) { midi(fx, 0x90, pad_note(pad, BASE), 100); }
+static void pad_up(AEffect *fx, int pad) { midi(fx, 0x80, pad_note(pad, BASE), 64); }
 
 typedef struct { int n; struct { double pos; int pad, vel; } h[1024]; } blist_t;
 enum { L_PLAIN, L_FILL_ALL, L_FILL_NOHATS, L_FILL_HATS, L_STRIP, L_HALF, NL };
@@ -844,6 +847,113 @@ int main(int argc, char **argv) {
     CHECK(!strcmp(tb, "Take 15"), "after the restore, a touch moved the take to %s", tb);
     CHECK(n_display > 0, "never asked MPC to redraw");
 
+    /* Since 1.6.1: a sudden end of Groove that comes straight back is no new groove. It is a Q-Link touched on
+     * groove 2 or 99, where 0 or 1 is a click away, or MPC's false end after it has opened a project, which is
+     * Groove's first value when the project was saved on the groove this instance happened to arrive on. */
+    for (int k = 0; k < 6; k++) {
+        static const struct { const char *what; int groove, first; float end; } T[6] = {
+            {"groove 2 touched", 1, 0, 0}, {"groove 99 touched", 98, 0, 1}, {"groove 2, its false end first", 1, 1, 1},
+            {"groove 40, its false end first", 39, 1, 1}, {"groove 100, its false end first", 99, 1, 0}, {"groove 1, its false end first", 0, 1, 1}};
+        AEffect *q = entry(host);
+        if (T[k].first) {   /* arrive on the groove: another instance each time, as a reopened project gets */
+            for (int j = 0; j < 20000 && groove_of(q) != T[k].groove; j++) { q->dispatcher(q, 1, 0, 0, NULL, 0); q = entry(host); }
+        } else {
+            q->setParameter(q, P_GROOVE, pos_of(50, GROOVES));
+            q->setParameter(q, P_GROOVE, pos_of(T[k].groove, GROOVES));
+        }
+        CHECK(groove_of(q) == T[k].groove, "%s: arrived on groove %d", T[k].what, groove_of(q) + 1);
+        float was = q->getParameter(q, P_GROOVE);
+        q->setParameter(q, P_TAKE0, tpos(5));
+        q->setParameter(q, P_DENS0 + 2, 5.5f / 7);
+        q->setParameter(q, P_MUTE0 + 3, 1);
+        block(q, 0, 0);
+        grid_t before, after;
+        grid_of(q, before);
+        n_drums = 0;
+        q->setParameter(q, P_GROOVE, T[k].end);
+        block(q, 0, 0);
+        q->setParameter(q, P_GROOVE, was);
+        block(q, 0, 0);
+        grid_of(q, after);
+        char t0[64], d2[64], m3[64];
+        display(q, P_TAKE0, t0); display(q, P_DENS0 + 2, d2); display(q, P_MUTE0 + 3, m3);
+        CHECK(groove_of(q) == T[k].groove && !strcmp(t0, "Take 5") && !strcmp(m3, "Muted") && q->getParameter(q, P_DENS0 + 2) == 5.5f / 7,
+              "%s: came back as groove %d, %s, %s, %s", T[k].what, groove_of(q) + 1, t0, d2, m3);
+        CHECK(!memcmp(before, after, sizeof before), "%s: the notes changed", T[k].what);
+        struct timespec w = {1, 100000000};
+        nanosleep(&w, NULL);
+        block(q, 0, 0);
+        for (int j = P_TAKE0; j < NPARAMS && !T[k].first; j++)
+            CHECK(told[j] == q->getParameter(q, j), "%s: MPC was left with %g for control %d, which is at %g", T[k].what, told[j], j, q->getParameter(q, j));
+        /* and a real turn to the end still is one: the drums go back, and MPC is told at once */
+        if (!T[k].first) {
+            q->setParameter(q, P_GROOVE, T[k].end);
+            n_drums = 0;
+            block(q, 0, 0);   /* the very next block, or a touch or a save in between brings the old drums back */
+            display(q, P_TAKE0, t0);
+            CHECK(!strcmp(t0, "Original") && n_drums == 12, "a turn from %s to the end left %s and told MPC of %d drum controls", T[k].what, t0, n_drums);
+            q->setParameter(q, P_TAKE0, tpos(7));
+            nanosleep(&w, NULL);
+            q->setParameter(q, P_GROOVE, was);
+            display(q, P_TAKE0, t0);
+            CHECK(!strcmp(t0, "Original"), "turned back from the end after a second, the take still reads %s", t0);
+        }
+        q->dispatcher(q, 1, 0, 0, NULL, 0);
+    }
+
+    /* A drum set by hand between the end and the way back is a choice: it stays, and so does the reset */
+    {
+        AEffect *q = entry(host);
+        q->setParameter(q, P_GROOVE, pos_of(50, GROOVES));
+        q->setParameter(q, P_GROOVE, pos_of(1, GROOVES));
+        q->setParameter(q, P_TAKE0, tpos(5));
+        q->setParameter(q, P_GROOVE, 0);
+        q->setParameter(q, P_TAKE0 + 1, tpos(9));
+        q->setParameter(q, P_GROOVE, pos_of(1, GROOVES));
+        char t1[64];
+        display(q, P_TAKE0, buf); display(q, P_TAKE0 + 1, t1);
+        CHECK(!strcmp(buf, "Original") && !strcmp(t1, "Take 9"), "a take set by hand after an end: %s, %s", buf, t1);
+        q->dispatcher(q, 1, 0, 0, NULL, 0);
+    }
+
+    /* A project saved on one end, opened by an instance that arrived on the other: value, false end, value */
+    for (int k = 0; k < 2; k++) {
+        AEffect *q = entry(host);
+        for (int j = 0; j < 20000 && groove_of(q) != (k ? 0 : 99); j++) { q->dispatcher(q, 1, 0, 0, NULL, 0); q = entry(host); }
+        q->setParameter(q, P_GROOVE, k);
+        q->setParameter(q, P_TAKE0, tpos(5));
+        for (int j = 0; j < 3; j++) {   /* and again, as at a change of block size */
+            q->setParameter(q, P_GROOVE, 1 - k);
+            q->setParameter(q, P_GROOVE, k);
+            block(q, 0, 0);
+            display(q, P_TAKE0, buf);
+            CHECK(groove_of(q) == (k ? 99 : 0) && !strcmp(buf, "Take 5"), "saved on groove %d, arrived on the other end: opened on %d, %s", k ? 100 : 1, groove_of(q) + 1, buf);
+        }
+        q->dispatcher(q, 1, 0, 0, NULL, 0);
+    }
+
+    /* Since 1.6.1: the first press of a new project, with the pads at 24 as MPC OS 3.11.0 starts them */
+    for (int k = 0; k < 2; k++) {
+        AEffect *q = entry(host);
+        block(q, 0, 1);
+        midi(q, 0x90, pad_note(14 + k, 24), 100);
+        play(q, 0, 0.5);
+        display(q, P_FX, buf);
+        CHECK(!strcmp(buf, k ? "Flam" : "Roll, kick 16ths"), "A%d pressed first at 24 reads %s", 15 + k, buf);
+        clear_sent();
+        q->dispatcher(q, 1, 0, 0, NULL, 0);
+    }
+
+    /* Since 1.6.1: removed mid-hit, every note is told to stop */
+    {
+        AEffect *q = entry(host);
+        q->setParameter(q, P_GROOVE, pos_of(39, GROOVES));
+        clear_sent();
+        play(q, 0, 0.01);
+        q->dispatcher(q, 1, 0, 0, NULL, 0);
+        balance("removed mid-hit");
+    }
+
     /* ---- punch-ins (1.3) ---- */
     {
         AEffect *p = entry(host);
@@ -1055,8 +1165,8 @@ int main(int argc, char **argv) {
             win_t w[] = {{FX_FILL_NOHATS, 8, 12}};
             compare_to(want, oracle(L, w, 1, 0, at, silent, want), "an echo of the kick, then a real press of A10");
             stop(p);
-            midi(p, 0x90, pad_note(3, 48), 100);   /* back to the block at 48 */
-            midi(p, 0x80, pad_note(3, 48), 64);
+            midi(p, 0x90, pad_note(3, BASE), 100);   /* back to the block at 48 */
+            midi(p, 0x80, pad_note(3, BASE), 64);
             block(p, 0, 0);
         }
         /* At Loose: Feel's early hits go to the 32nd they are nearest, and nothing is lost or doubled

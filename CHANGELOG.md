@@ -2,6 +2,18 @@
 
 What changed in each version of Frank for MPC, newest first. It was Generate until 1.5.
 
+## 1.6.1 (2026-12-29)
+
+Fixes, and a new stance for Frank. Every groove, take, density and Feel plays as it did in 1.6, and a project saved on 1.6 opens on the same settings.
+
+- **Pads 15 and 16 work when they are the first pads you press** in a project that opens on pad bank A or C, as new ones do on an MPC Live III on MPC OS 3.11.0. They used to play Hold and Drop until you pressed another pad. The other side of it: on banks B and D, and after playing pads on Chromatic and then choosing Notes, tap pad 4 before pads 1, 2, 15 or 16.
+- **Resting a finger on the Groove Q-Link no longer resets the drums** on grooves 2 and 99.
+- **A saved project no longer loses its takes, densities and mutes in one rare case:** when Frank, on loading, happened to pick the groove the project was saved on.
+- **No hit is dropped between two blocks of audio.** At some tempos rounding could lose one.
+- **Removing Frank while he plays stops the notes he started.**
+- **The log on the MPC starts over at 1 MB.**
+- **Frank's snare arm is on the left of his picture and the ghost is up on the right,** as on the OP-1 Field. The kick stays on the right.
+
 ## 1.6 (2026-12-28)
 
 - **The first public release.** Grooves, controls and what the punch-ins do are the same as in 1.5, and a project saved on 1.5 opens on the same settings.
