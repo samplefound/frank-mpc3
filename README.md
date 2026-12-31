@@ -144,6 +144,8 @@ That runs the offline test first (every note checked against the groove at all f
 
 ## Credits
 
+Art direction by Worn PK, drawn with Claude.
+
 The first route for loading a plugin on MPC OS was described by NoQuestion and dustyslices on MPC-Forums, in "Proof of Concept: Custom Standalone Plugins". The MIDI port Frank plays through follows a proof of concept in sd88me's [Open MPC](https://github.com/open-mpc/mpc-vst-plugins) project. Frank was first built and tested on an MPC One+ running bonsaipanda's SSH firmware image.
 
 The groove statistics are adapted from the [Groove MIDI Dataset](https://magenta.tensorflow.org/datasets/groove) by Google LLC, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): its 4/4 performances in funk, hip hop and soul, cut into two-bar windows and reduced to per-pad step statistics. No MIDI from the dataset is included. The fourth style is measured from a notebook of written drum patterns and reduced the same way, and no pattern from it is included.
