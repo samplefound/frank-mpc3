@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Frank for MPC does not work the way the README says it should.
+description: Something in Frank × MPC does not work the way the README says it should.
 labels: ["bug"]
 body:
   - type: markdown

@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in each version of Frank for MPC, newest first. It was Generate until 1.5.
+What changed in each version of Frank × MPC, newest first. It was Generate until 1.5.
 
 ## 1.6.1 (2026-12-29)
 
