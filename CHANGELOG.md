@@ -2,6 +2,16 @@
 
 What changed in each version of Frank × MPC, newest first. It was Generate until 1.5.
 
+## 1.7 (2027-01-01)
+
+Frank gains what his other versions have. A project saved on 1.6 opens with the same sound, though he may be wearing other limbs.
+
+- **Every groove gives Frank four new limbs,** as on the OP-1 Field. A take still swaps its own drum's limb. The second and third time round, a limb has one stitch or two.
+- **Timing** plays every drum but the kick early or late, by up to 40 ms, the same at any tempo. It's on Groove and Feel's Q-Link bank, and starts at 0.
+- **-10 and +10** move ten grooves, and **Jolt** jumps to a random one. Like the dial, they put the takes, densities and mutes back.
+- **Frank waits for the MPC's count-in.** He is silent through it and comes in on beat 1, where he used to start with the count. A punch-in you press during the count and keep holding starts with him. If you move to the middle of a bar and press Play, he comes in on the next bar.
+- **Beat 1 sounds once each time a sequence of two bars, or a multiple of two, loops.** Depending on the tempo, it could play twice or not at all.
+
 ## 1.6.1 (2026-12-29)
 
 Fixes, and a new stance for Frank. Every groove, take, density and Feel plays as it did in 1.6, and a project saved on 1.6 opens on the same settings.

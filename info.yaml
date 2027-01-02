@@ -6,11 +6,11 @@ kind: firmware
 firmware_type: user-plugin
 summary: Plug-in for standalone MPCs that writes two-bar drum grooves and plays them on a drum track in time with the MPC. Each drum has its own takes, density and mute, and the pads punch in fills and rolls.
 description: |
-  It has 100 grooves, five feels from Mechanical to Drunk, and 20 other takes and seven densities for each drum. It makes no sound itself. The notes go through its own MIDI port to a drum track, where they can be recorded. The punch-in pads need Pad Perform set to Notes and C major.
+  It has 100 grooves, five feels from Mechanical to Drunk, and 20 other takes and seven densities for each drum. Every drum but the kick can play early or late. It makes no sound itself. The notes go through its own MIDI port to a drum track, where they can be recorded. The punch-in pads need Pad Perform set to Notes and C major.
 
   It installs by copying one folder to a drive, with nothing flashed. A plug-in that crashes takes the MPC's software with it, so save your project first. The MIDI port isn't an official Akai route, so an MPC update could stop it working.
 
-  Version 1.6.1 was tested on an MPC Live III, and 1.6.0 on an MPC One+. No other model has been tried. It doesn't run on the MPC Sample.
+  Version 1.7.0 was tested on an MPC Live III, and 1.6.0 on an MPC One+. No other model has been tried. It doesn't run on the MPC Sample.
 
   Not affiliated with Akai Professional, inMusic or Steinberg.
 authors:
@@ -22,7 +22,7 @@ source_status: open
 hosts:
   - device: akai-mpc-live-iii
     tested:
-      - { version: "1.6.1", result: works, on: hardware }
+      - { version: "1.7.0", result: works, on: hardware }
   - device: akai-mpc-one-plus
     tested:
       - { version: "1.6.0", result: works, on: hardware }

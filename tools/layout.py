@@ -25,6 +25,7 @@ P_GROOVE, P_FEEL, P_TAKE0, P_DENS0, P_MUTE0 = 0, 1, 2, 6, 10
 P_LANE0, LANE_PAIRS, LANE_FRAMES = 14, 16, 16   # 32 steps as 16 pairs; frame = l0 * 4 + l1, levels 0 to 3
 P_FX = P_LANE0 + 4 * LANE_PAIRS                 # the screen's corner: what is punched in
 P_LIMB0, P_FACE, P_BATT0 = P_FX + 1, P_FX + 5, P_FX + 6
+P_TIMING, P_TAP0 = P_FX + 10, P_FX + 11          # Timing, then the taps: Back 10, On 10, Jolt
 TAKES, ZONES = 21, 7
 
 # ---- Frank ---------------------------------------------------------------------------------------
@@ -67,19 +68,30 @@ MUTES = [dict(param=P_MUTE0 + d, x=COL_X[d] + 12, y=508) for d in range(4)]
 # A knob's strip carries the ring, the face and the pointer. MPC holds a strip uncompressed, and the
 # tallest that has run on an MPC is 10,160 pixels, so the large knob has 69 frames and stays under
 # it. All the page's pictures come to about 22 MB; 1.5's were 12.
-LARGE, SMALL = (144, 69), (76, 65)              # size, frames: odd, so a centered knob points straight up
-DIALS = [dict(param=P_GROOVE, size=LARGE, cx=100, cy=486, box=(0, 356, 200, 232), color=FRANK),
-         dict(param=P_FEEL, size=LARGE, cx=300, cy=486, box=(201, 356, 199, 232), color=FRANK)]
+LARGE, SMALL = (88, 101), (76, 65)             # size, frames: odd, so a centered knob points straight up
+# Groove has the left cell and the taps that move it; Feel and Timing are laid out as the drum table's dials are
+GROOVE_W = 168
+DIALS = [dict(param=P_GROOVE, size=LARGE, cx=84, cy=428, box=(0, 356, GROOVE_W, 120), color=FRANK)]
+DIALS += [dict(param=_p, size=SMALL, cx=GROOVE_W + 53, cy=_cy, box=(GROOVE_W + 1, _y, 231, _h), color=FRANK, value=True, wide=127)
+          for _p, _cy, _y, _h in ((P_FEEL, 414, 356, 115), (P_TIMING, 530, 472, 116))]
+# A tap's word, its parameter and its button. Jolt goes to any groove but the one playing.
+TAPS = [dict(word="\u221210", param=P_TAP0, box=(12, 480, 69, 45)), dict(word="+10", param=P_TAP0 + 1, box=(87, 480, 69, 45)),
+        dict(word="Jolt", hint="RANDOM", param=P_TAP0 + 2, box=(12, 537, 144, 45))]
 for _p, _cy, _y, _h in ((P_TAKE0, 340, 295, 96), (P_DENS0, 442, 392, 102)):
     DIALS += [dict(param=_p + d, size=SMALL, cx=COL_X[d] + 52, cy=_cy, box=(COL_X[d], _y, COL_W, _h),
                    color=DRUM_INK[d], value=True) for d in range(4)]
 
 
+TAP_FILES = ["tap_back", "tap_on", "tap_jolt"]
+
+
 def strip_name(dial):
-    return "knob_frank.png" if dial["size"] == LARGE else "knob_%s.png" % DRUMS[DRUM_INK.index(dial["color"])].lower()
+    if dial["color"] == FRANK:
+        return "knob_frank.png" if dial["size"] == LARGE else "knob_frank_small.png"
+    return "knob_%s.png" % DRUMS[DRUM_INK.index(dial["color"])].lower()
 
 
 # The Q-Link banks, in bank order: a set of four Q-Links steps through these, each a column of MPC's
 # 4 x 4 grid counted from the bottom row up (13, 9, 5, 1 is the first). The mutes are left off on
 # purpose: a Q-Link touch sends a false 0 or 1, which on a button is a real press.
-QLINK_BANKS = [((2, 358, 396, 228), [0, 1]), ((403, 296, 875, 94), [2, 3, 4, 5]), ((403, 393, 875, 100), [6, 7, 8, 9])]
+QLINK_BANKS = [((2, 358, 396, 228), [P_GROOVE, P_FEEL, P_TIMING]), ((403, 296, 875, 94), [2, 3, 4, 5]), ((403, 393, 875, 100), [6, 7, 8, 9])]

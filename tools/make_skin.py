@@ -29,7 +29,7 @@ import layout as at  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "vst", "build", "skin", "Sample Found - VST - Frank")
 STOCK = "/usr/share/Akai/Content/Synths"
-VERSION = "1.6.1.0"
+VERSION = "1.7.0.0"
 
 
 def argb(hex_rgb):
@@ -93,7 +93,7 @@ def dial_component(key, dial):
     parts = [focus_frame(w, h, outline=False),
              filmstrip(at.strip_name(dial), frames, (dial["cx"] - size // 2 - x, dial["cy"] - size // 2 - y, size, size))]
     if dial.get("value"):
-        parts.append(value_label((at.VALUE_X, dial["cy"] - 19 - y, at.VALUE_W, 40), at.VALUE_EM))
+        parts.append(value_label((at.VALUE_X, dial["cy"] - 19 - y, dial.get("wide", at.VALUE_W), 40), at.VALUE_EM))
     return component(key, parts, actions=[QLINK_ON_TOUCH])
 
 
@@ -105,6 +105,16 @@ def mute_component(name):
         part("", "Button", {"version": 2, "onImage": "mute_%s_muted.png" % name.lower(), "offImage": "mute_%s_playing.png" % name.lower(),
                             "buttonId": 1, "numButtonsInGroup": 1, "handleName": "Data", "gestureBehaviour": "Instant"},
              (0, 0, w, h)),
+    ])
+
+
+def tap_component(name, file, size):
+    """A tap sends 1 and the plugin puts it back to 0, so every tap is a press. On no Q-Link bank, and it takes no
+    focus, so the main wheel stays on the dial it was on, as Wren's taps were seen to leave it (MPC OS 3.11.0)."""
+    return component("sfTap" + name, [
+        part("", "Button", {"version": 2, "onImage": file + "_down.png", "offImage": file + "_up.png",
+                            "buttonId": 1, "numButtonsInGroup": 1, "handleName": "Data", "gestureBehaviour": "Instant"},
+             (0, 0) + tuple(size)),
     ])
 
 
@@ -127,9 +137,12 @@ def page():
         parts.append(placed(name, key, param, box, focus))
 
     for dl in at.DIALS:
-        kind = "Take" if at.P_TAKE0 <= dl["param"] < at.P_DENS0 else "Density" if dl.get("value") else ""
-        key = "sf%s%s" % (kind, at.strip_name(dl)[:-4].title().replace("_", "")) + ("Feel" if dl["param"] == at.P_FEEL else "")
+        kind = {at.P_FEEL: "Feel", at.P_TIMING: "Timing"}.get(dl["param"], "") or (
+            "Take" if at.P_TAKE0 <= dl["param"] < at.P_DENS0 else "Density" if dl.get("value") else "")
+        key = "sf%s%s" % (kind, at.strip_name(dl)[:-4].title().replace("_", ""))
         put("P%d" % dl["param"], key, dial_component(key, dl), dl["param"], dl["box"], "Yes")
+    for tap, file, name in zip(at.TAPS, at.TAP_FILES, ("Back", "On", "Jolt")):
+        put("P%d" % tap["param"], "sfTap" + name, tap_component(name, file, tap["box"][2:]), tap["param"], tap["box"])
     for d, name in enumerate(at.DRUMS):
         low, x = name.lower(), at.COL_X[d]
         m = at.MUTES[d]

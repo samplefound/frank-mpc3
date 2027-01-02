@@ -2,7 +2,7 @@
 
 A drummer built from parts. Dig through 100 grooves, swap out his limbs, get him drunk and punch in fills and rolls.
 
-![Frank's page: his picture over the Groove and Feel knobs, the groove on a screen, and a take, density and mute for each drum](https://raw.githubusercontent.com/samplefound/frank-mpc3/main/docs/page.png)
+![Frank's page: his picture over the Groove, Feel and Timing knobs, the groove on a screen, and a take, density and mute for each drum](https://raw.githubusercontent.com/samplefound/frank-mpc3/main/docs/page.png)
 
 This is Sample Found's [Frank](https://samplefound.com/frank) groove engine, running inside an MPC as a plugin. It writes two-bar drum grooves from the same statistics as the web app, and plays them into a drum track, in time with MPC's own tempo and transport. Three of its four styles are measured from real drummers in funk, hip hop and soul, from loops that open with a kick on the one; the fourth is measured from a notebook of written drum patterns. Each groove comes whole from one style, so its parts belong together.
 
@@ -17,7 +17,7 @@ It needs a stock MPC on MPC OS 3.10.1 or later: switch on two preferences and co
 
 ## What it needs
 
-- **An MPC on MPC OS 3.10.1 or later.** Version 1.6.1 was tested on 3.11 on an MPC Live III, which takes the 64-bit build. The 32-bit build of 1.6.0 was tested on an MPC One+, and 1.6.1's hasn't been tried there yet. Both are in the same folder. The 32-bit build is also the one for the MPC One, Live, Live II, X, Key and Force. No model besides those two has been tried. The MPC Sample loads effects only, so Frank does not run on it.
+- **An MPC on MPC OS 3.10.1 or later.** Frank was tested on 3.11 on an MPC Live III, which takes the 64-bit build. The 32-bit build was last tested at version 1.6.0, on an MPC One+. Both are in the same folder. The 32-bit build is also the one for the MPC One, Live, Live II, X, Key and Force. No model besides those two has been tried. The MPC Sample loads effects only, so Frank does not run on it.
 - Kits built with [KB](https://samplefound.com/kb) (called Assemble until December 2026) 1.1 or later, or any kit on Akai's chromatic pad note map, where pad A01 is note 36 and each pad after it one higher. Each role goes out as the note that map gives its pad, so a KB kit plays the kick on the kick pad with no setup. A kit made by an earlier Assemble carries Akai's stock map instead, which scatters the drums, so export it again from the current KB.
 
 ## Install
@@ -54,17 +54,20 @@ To keep the old version, move its folder somewhere outside `VST2 Plugins` instea
 
 ## The controls
 
-A page of its own, with the groove on a screen, a column for each drum, and Frank himself. Each drum is one of his limbs: the boot is the kick, the drumstick arm the snare, the hat the hats and the little ghost the ghost notes. A new take swaps the limb, a muted drum's goes dark, and his face follows Feel. It only writes beats. Anything on top, you play on the MPC, and Frank's own pads punch effects into the groove (below).
+A page of its own, with the groove on a screen, a column for each drum, and Frank himself. Each drum is one of his limbs: the boot is the kick, the drumstick arm the snare, the hat the hats and the little ghost the ghost notes. A new groove gives him four new limbs, a new take swaps that drum's, a muted drum's is dimmed, and his face follows Feel. It only writes beats. Anything on top, you play on the MPC, and Frank's own pads punch effects into the groove (below).
 
 | Control | Q-Link bank | What it does |
 |---|---|---|
 | Groove | 1 | Every position is a different two-bar beat, and a position always gives the same beat. Shows the groove's number and name. One click moves one groove |
+| -10 and +10 | none | Move ten grooves, going round past 1 and 100 |
+| Jolt | none | Jumps to a random groove, never the one playing |
 | Feel | 1 | How far each hit leans off the grid: Frank's five settings, Mechanical to Drunk, in five equal zones around the dial |
+| Timing | 1 | Plays every drum but the kick early or late, by up to 40 ms in steps of 1, the same at any tempo. The kick stays where it is, and early Timing leaves a hit on beat 1 of a bar there too |
 | Take (Kick, Snare, Hats, Ghosts) | 2 | Original plays the groove's own part, then 20 takes of that drum, each audible and different, written against the rest of the groove. Turning back finds a take you liked |
 | Density (per drum) | 3 | Sparsest to Busiest in seven zones: thins that drum's pattern, keeping its most typical hits, or fills it where that drum most often plays |
 | Mute (per drum) | none | Reads **Playing** in the drum's color, or **Muted** over hatching. Silences the drum without changing the groove. Page buttons only, so an accidental Q-Link touch cannot toggle one |
 
-Choosing a new groove puts every take, density and mute back to its default. The exception is a click from groove 2 to 1, or 99 to 100, and back within a second. That keeps them, because a touch on the Q-Link looks the same. Hats covers whatever keeps time: both hi-hats, and the pedal hat where a groove uses it. Ghosts covers the ghost kick and ghost snare. It sends on MIDI channel 1, and every setting is saved with the project. Touching a Q-Link without turning it changes nothing.
+Choosing a new groove, by the dial or a button, puts every take, density and mute back to its default. Feel and Timing stay. The exception is a click from groove 2 to 1, or 99 to 100, and back within a second. That keeps them, because a touch on the Q-Link looks the same. Hats covers whatever keeps time: both hi-hats, and the pedal hat where a groove uses it. Ghosts covers the ghost kick and ghost snare. It sends on MIDI channel 1, and every setting is saved with the project. Touching a Q-Link without turning it changes nothing.
 
 ## Punch-ins
 
@@ -110,8 +113,8 @@ Roll and Flam play on top of anything. Of Fill, Strip, Half-time and the Repeats
 
 Before you record:
 
-- **Timing Correct off** for any Feel but Mechanical, or TC snaps the Feel back onto the grid.
-- **Count-In off** (Main mode, tap **Metro** at the top left), or MPC stacks every note played during the count on beat 1.
+- **Timing Correct off** for any Feel but Mechanical, or any Timing but 0, or TC snaps the hits back onto the grid.
+- **Count-In** can be on or off. Frank waits for the count to finish and comes in on beat 1. A punch-in you press during the count and keep holding starts with him.
 - **A sequence of two bars or a multiple of two,** so takes line up with Frank's loop.
 
 To record punch-ins, the drum track has to stay armed while Frank's track is selected. On a stock MPC that needs **Preferences > Sequencer > REC ARM BEHAVIOR** set to **Multi**.
@@ -121,9 +124,10 @@ From there MPC's own editor takes over.
 ## Limits
 
 - **The groove is two bars of 4/4.** In another time signature it won't line up with the MPC's bars, and a sequence shorter than two bars restarts it early.
+- **Play from the middle of a bar brings Frank in on the next bar,** unless that's where you last pressed Stop. In a one-bar sequence he waits a bar's length instead. The MPC reports that start just as it reports a count-in, and the bar line is where the two differ.
 - **Two Franks have a MIDI port each.** They are named in the order they load: `Frank MIDI Out`, then `Frank MIDI Out 2`. If you remove the first, the second takes the name `Frank MIDI Out` the next time the project is opened, so set its drum track's **MIDI Input** to that.
 - **Notes land on MPC's 128-sample audio blocks,** about 3 ms at 44.1 kHz, and reach the drum track about one block later.
-- **Flam's grace hit goes out 25 ms ahead of its snare,** so pressing Flam within 25 ms of a snare misses that one snare's grace, and letting go that close leaves it.
+- **Flam's grace hit goes out 25 ms ahead of its snare,** so pressing Flam within 25 ms of a snare misses that one snare's grace, and letting go that close leaves it. With Timing early, those 25 ms grow by as much.
 - **A pad hit at full velocity can be missed** if Frank played the same note number, also at full velocity, within the last 60 ms. He takes it for his own note coming back. With Full Level off it's rarer still.
 
 ## Build it yourself

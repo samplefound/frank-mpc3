@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Sample Found
 """Frank's parts as SVG text, in the 400 x 302 space of the picture on his page. Drawn new for the MPC.
-limb(drum, take): drum is kick, snare, hats or ghosts; take is 0 (Original) to 20. face(feel): the face and the sparks.
+limb(drum, take): drum is kick, snare, hats or ghosts; take is 0 (Original) to 20, on groove 1 unless told. face(feel): the face and the sparks.
 body() and near_arm() are what never changes. tools/make_art.py turns them into the page's pictures."""
 BG, PLUM, SPARK, INK, LINE = "#130f22", "#e39af8", "#fff6c8", "#f4f2ff", "#454058"
 COLOR = {"kick": "#ff7f6f", "snare": "#92adff", "hats": "#a6e36b", "ghosts": "#52ddf0"}
@@ -12,13 +12,16 @@ def take_number(text):
     return 0 if text == "Original" else int(text.split()[-1])
 
 
-def part(take):
-    """A take's kind and its stitches: Original has a kind to itself, then six go round, with one more stitch each time."""
-    return (0, 0) if not take else (1 + (take - 1) % 6, (take - 1) // 6)
+STEP = {"kick": 1, "snare": 3, "hats": 5, "ghosts": 2}   # how many kinds a limb moves on with each groove
 
 
-def limb(drum, take, color=None, bg=BG):
-    c, (kind, st) = color or COLOR[drum], part(take)
+def part(drum, take, groove=1):
+    """A limb's kind, of seven, and its stitches, none to two: the OP-1 Field's rule. The plugin picks the same (show_update)."""
+    return (take + (groove - 1) * STEP[drum]) % 7, take // 7
+
+
+def limb(drum, take, color=None, bg=BG, groove=1):
+    c, (kind, st) = color or COLOR[drum], part(drum, take, groove)
     marks = lambda n, x, y, dx, dy, lx, ly: "".join(f'<path d="M{x+i*dx} {y+i*dy}l{lx} {ly}" stroke="{bg}" stroke-width="3"/>' for i in range(n))
     if drum == "kick":
         cuff = f'<path d="M205 232H232V247H205Z" fill="{c}"/>'
@@ -51,7 +54,7 @@ def limb(drum, take, color=None, bg=BG):
             f'<path d="M162 62A39 36 0 0 1 240 62Z"/><path d="M232 54H258V62H232Z"/><path d="M201 26V16M172 14H230" stroke="{c}" stroke-width="6"/>',                    # propeller cap
             '<path d="M188 62V50Q178 42 178 31A23 23 0 0 1 224 31Q224 42 214 50V62Z"/>' + f'<path d="M190 53H212" stroke="{bg}" stroke-width="3"/>',                       # light bulb
             '<path d="M162 62 156 24 180 42 201 16 222 42 246 24 240 62Z"/>',                                                                                       # crown
-        ][kind] + "</g>" + (marks(st, 196, 34, 5, 0, 0, 9) if kind else "")
+        ][kind] + "</g>" + marks(st, 196, 34, 5, 0, 0, 9)
     if drum == "ghosts":
         eye = lambda x, y, r=3: f'<circle cx="{x}" cy="{y}" r="{r}" fill="{bg}"/>'
         body = lambda d: f'<path d="{d}" fill="{c}"/>'

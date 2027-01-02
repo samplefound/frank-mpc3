@@ -1,8 +1,8 @@
 /* Generate for MPC OS standalone: Sample Found's groove engine as a VST2 instrument.
  *
- * Two dials, drawn by the page in tools/make_skin.py: Groove, where every position is a different
- * two-bar beat and the same position always gives the same beat, and Feel, how far the hits lean
- * off the grid. It only writes beats. Anything played on top is played on the MPC.
+ * Three dials lead the page drawn by tools/make_skin.py: Groove, where every position is a different
+ * two-bar beat and the same position always gives the same beat, Feel, how far the hits lean off the
+ * grid, and since 1.7 Timing, which moves every drum but the kick early or late. It only writes beats. Anything played on top is played on the MPC.
  *
  * MPC ignores the MIDI a VST2 plugin sends back through the host, so the groove goes out
  * through the plugin's own ALSA sequencer port instead (client "Frank" since the 2026-12-26 rename, port "MIDI Out").
@@ -25,6 +25,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,14 +78,15 @@ enum {
     effGetVendorVersion = 49, effCanDo = 51, effGetVstVersion = 58,
 };
 enum { audioMasterAutomate = 0, audioMasterGetTime = 7, audioMasterUpdateDisplay = 42 };
-enum { kVstTransportPlaying = 1 << 1, kVstPpqPosValid = 1 << 9, kVstTempoValid = 1 << 10 };
+enum { kVstTransportPlaying = 1 << 1, kVstPpqPosValid = 1 << 9, kVstTempoValid = 1 << 10, kVstBarsValid = 1 << 11,
+       kVstCyclePosValid = 1 << 12, kVstTimeSigValid = 1 << 13 };
 enum { effFlagsCanReplacing = 1 << 4, effFlagsProgramChunks = 1 << 5, effFlagsIsSynth = 1 << 8 };
 
 /* ---- identity ----------------------------------------------------------------------------- */
 #define PLUG_NAME "Frank"
 #define PLUG_VENDOR "Sample Found"
 #define PLUG_UID 0x5346476e /* 'SFGn' */
-#define PLUG_VERSION 10601  /* 1.6.1: major x 10000 + minor x 100 + patch */
+#define PLUG_VERSION 10700  /* 1.7.0: major x 10000 + minor x 100 + patch */
 
 /* ---- parameters: the VST index is the position, so never reorder, only append ---------------
  * Saved projects store values by index, and Q-Links follow the same order. vst/params.json
@@ -229,7 +231,19 @@ enum { V_PLAIN, V_FILL_ALL, V_FILL_NOHATS, V_FILL_HATS, V_STRIP, V_HALF, NVAR };
 #define NSHOW (NDRUM + 1 + NDRUM)
 #define SHOW_FACE NDRUM
 #define SHOW_BATT (NDRUM + 1)
-#define NALL (P_SHOW0 + NSHOW)
+/* Since 1.7, more controls, appended after the pictures so no earlier index moves. Timing is a knob: every
+ * drum but the kick moves by the same milliseconds, -40 to +40, at any tempo, and 0 is the middle of its travel, so a
+ * project saved before it opens with none. The other three are taps: 10 grooves back, 10 on, and Jolt, which
+ * picks any groove but the one playing. A tap acts on 0.5 or more and is put back to 0 at once. */
+#define P_TIMING (P_SHOW0 + NSHOW)
+#define P_BACK10 (P_TIMING + 1)
+#define P_ON10 (P_TIMING + 2)
+#define P_JOLT (P_TIMING + 3)
+#define NMORE 4
+#define NALL (P_TIMING + NMORE)
+static const char *const MORE_NAME[NMORE] = {"Timing", "Back 10", "On 10", "Jolt"};
+#define TIMING_MS 40
+#define TIMING_ZONES (2 * TIMING_MS + 1)
 #define MAX_IN 64
 #define MAX_PEND 512
 #define MAX_SLOT_HITS 80
@@ -250,9 +264,9 @@ typedef struct { int n; event_t ev[MAX_EVENTS]; } events_t;
 typedef struct { uint8_t note; double off; } held_t;
 typedef struct { double d; uint8_t pad, note, vel; } sev_t;              /* a hit by its 32nd, d off it */
 typedef struct { int first[SLOTS + 1]; sev_t ev[MAX_EVENTS]; } slotted_t;
-typedef struct { slotted_t v[NVAR]; uint8_t silent[16]; } lists_t;      /* silent: a muted drum's pads */
-typedef struct { double t; uint8_t pad, note, vel; } hit_t;
-typedef struct { double t, slot; uint8_t note, vel; } pend_t;
+typedef struct { slotted_t v[NVAR]; uint8_t silent[16]; int timing; } lists_t;   /* silent: a muted drum's pads; timing: ms */
+typedef struct { double t; uint8_t pad, note, vel, grace; } hit_t;       /* grace: Flam's, ahead of its snare */
+typedef struct { double t, slot; uint8_t pad, note, vel, grace; } pend_t;
 /* An effect's times are on the clock (song position plus clk_off), which keeps running across a
  * sequence's loop, so a pad held through the loop point keeps playing. src is where it started in
  * the groove's loop, for the Repeats. */
@@ -262,14 +276,17 @@ typedef struct { double start, end, src; uint32_t seq; char on, latched, consume
  * every sound this plugin makes follows from the knob positions, so version 4 (0.6.0) is simply
  * those positions. Version 3 (0.4.0 to 0.5.0) stored the groove and a Feel percent, and version 2
  * (0.2.0 to 0.3.1) the groove and a Feel stop; both are still read. Version 1 (0.1.0, a whole
- * grid) is not. */
+ * grid) is not. Since 1.7 Timing sits after version 4's positions, where an older Frank doesn't look and a
+ * shorter chunk means none. */
 #define STATE_MAGIC "SFGn"
 #define STATE_VERSION 4
 typedef struct {
     char magic[4];
     uint8_t version, reserved[3];
     float raw[NPARAMS];
+    float timing;                    /* since 1.7 */
 } state_t;
+#define STATE_V4_SIZE offsetof(state_t, timing)
 typedef struct {
     char magic[4];
     uint8_t version, feel;   /* feel: percent in version 3, a stop index in version 2 */
@@ -282,6 +299,10 @@ typedef struct {
     int64_t at;                      /* ms, 0 = nothing to go back to */
     char reset;                      /* the end counted as a new groove and put the drums back */
 } back_t;
+
+enum { MAX_KEPT = 16 };
+#define HAIR_PPQ 0.0005   /* half of MPC's own step, 1/960 of a beat */
+#define REST_PPQ 0.0012   /* a little over one of them: Play begins on its bar, or 0.0004 from where it stopped */
 
 typedef struct {
     AEffect fx;
@@ -308,6 +329,12 @@ typedef struct {
     held_t held[MAX_HELD];
     int nheld, playing;
     double next_ppq;
+    /* a start that may be the MPC counting in (count_in): the bar it named at the press, and the beats since */
+    int waiting, nkept;
+    double wait_bar, wait_for, waited, wait_next, rest_ppq;
+    double began;                    /* where playing started, and the blocks since, to two */
+    int nblock;
+    struct { uint8_t note, pad; } kept[MAX_KEPT];   /* pads pressed during the count and still held */
     float sr;
     /* raised on the message side, delivered from processReplacing, so the host is never
      * re-entered from inside its own call to us */
@@ -317,11 +344,20 @@ typedef struct {
     volatile char lane_report[NLANE];
     float show_raw[NSHOW];           /* the limbs, the face and the batteries (show_update) */
     volatile char show_report[NSHOW];
+    int timing;                      /* ms, every drum but the kick */
+    float more_raw[NMORE];           /* Timing's position as MPC last set it; the taps' always 0 */
+    char timing_seen;
+    volatile char more_report[NMORE];
+    uint32_t dice;                   /* Jolt's own, so it never touches what a groove's number writes */
     /* punch-ins, all on the audio side but fx_code, which the message side reads for the screen */
     fx_t pfx[NFX];
     char hold_down, hold_used;
     uint32_t seq;
     double clk_off, next_slot;
+    /* Timing: where playing began, the last turn of Timing or press, and the last 32nd each pad was heard
+     * for; once: Timing was on, so a 32nd already heard isn't played again */
+    double started, turned, heard[16];
+    char once;
     pend_t pend[MAX_PEND];
     int npend;
     struct { int32_t delta; uint8_t st, note, vel; } in[MAX_IN];
@@ -342,7 +378,7 @@ typedef struct {
     unsigned tlog_w, tlog_r;
 } gen_t;
 
-enum { T_START, T_JUMP, T_STOP, T_PAD };
+enum { T_START, T_JUMP, T_STOP, T_PAD, T_WAIT };
 
 /* ---- diagnostics: rare events only, never per block ------------------------------------ */
 #define LOG_PATH "/tmp/generate-vst.log"
@@ -384,6 +420,7 @@ static void tflush(gen_t *g) {
         double a = g->tlog[r % 32].a, b = g->tlog[r % 32].b;
         if (k == T_START) logf_("play from ppq %.4f at %.2f bpm", a, b);
         else if (k == T_JUMP) logf_("jump from ppq %.4f to %.4f", a, b);
+        else if (k == T_WAIT) logf_("waiting: position %.4f, bar %.4f", a, b);
         else if (k == T_PAD) logf_("pad note %d = A%02d", (int)a, (int)b + 1);
         else logf_("stop at ppq %.4f", a);
     }
@@ -773,14 +810,20 @@ static void lanes_update(gen_t *g) {
         }
 }
 
-/* Message side: the pictures that follow the controls. A value is the middle of its frame's share. */
+/* Message side: the pictures that follow the controls. A value is the middle of its frame's share.
+ * A limb comes from the take and the groove's number together, the OP-1 Field's rule (since 1.7): one of seven
+ * kinds, and one or two stitches on a drum's second and third seven takes. One groove on, or ten, changes all four
+ * limbs, and a groove's 21 takes still all look different. */
+static const int LIMB_STEP[NDRUM] = {1, 3, 5, 2};
+#define LIMB_KINDS 7
 static void show_set(gen_t *g, int i, int frame, int frames) {
     float val = (frame + 0.5f) / frames;
     if (val != g->show_raw[i]) { g->show_raw[i] = val; g->show_report[i] = 1; }
 }
 static void show_update(gen_t *g) {
     for (int d = 0; d < NDRUM; d++) {
-        show_set(g, d, g->take[d] + (g->mute[d] ? TAKES : 0), 2 * TAKES);
+        int limb = g->take[d] / LIMB_KINDS * LIMB_KINDS + (g->take[d] + g->index * LIMB_STEP[d]) % LIMB_KINDS;
+        show_set(g, d, limb + (g->mute[d] ? TAKES : 0), 2 * TAKES);
         show_set(g, SHOW_BATT + d, g->dens[d], NDENS);
     }
     show_set(g, SHOW_FACE, g->stop, NFEEL);
@@ -841,6 +884,7 @@ static void publish(gen_t *g) {
         slot_list(&tmp->h, &tmp->l.v[V_FILL_ALL + k]);
     }
     for (int pad = 0; pad < 16; pad++) tmp->l.silent[pad] = (uint8_t)pad_muted(g->mute, pad);
+    tmp->l.timing = g->timing;
     pthread_mutex_lock(&g->lock);
     memcpy(&g->pending, &tmp->l, sizeof tmp->l);
     __atomic_store_n(&g->have_pending, 1, __ATOMIC_RELEASE);
@@ -996,6 +1040,41 @@ static void go_back(gen_t *g, float n) {
     publish(g);
 }
 
+/* Ten grooves back or on, going round at either end, or Jolt: a new groove as the dial would bring it, so the
+ * drums start clean and Feel and Timing stay. MPC is told where Groove went. */
+static void jump_to(gen_t *g, int index) {
+    g->back.at = g->opening = 0;     /* a choice of its own: no end to go back from */
+    g->seen[P_GROOVE] = 1;
+    apply_param(g, P_GROOVE, (float)index / (GROOVES - 1));
+    g->report[P_GROOVE] = 1;
+    reset_drums(g);
+    publish(g);
+}
+static void set_more(gen_t *g, int k, float n) {
+    if (k) {                         /* a tap */
+        g->more_report[k] = n != 0;
+        if (n < 0.5f) return;
+        if (g->nlog < 60) { g->nlog++; logf_("%s on groove %d", MORE_NAME[k], g->index + 1); }
+        g->dice = mix32(g->dice + (uint32_t)ms_now());
+        int by = k == P_BACK10 - P_TIMING ? GROOVES - 10 : k == P_ON10 - P_TIMING ? 10 : 1 + (int)(g->dice % (GROOVES - 1));
+        jump_to(g, (g->index + by) % GROOVES);
+        return;
+    }
+    int first = !g->timing_seen;
+    g->timing_seen = 1;
+    if (!first && touch_spike(n, g->more_raw[0])) {
+        if (g->nlog < 60) { g->nlog++; logf_("Timing %.6f ignored as a touch", n); }
+        g->more_report[0] = 1;
+        return;
+    }
+    if (g->nlog < 60) { g->nlog++; logf_("Timing %.6f%s", n, first ? " (restore)" : ""); }
+    g->more_raw[0] = n;
+    int ms = zone_of(n, TIMING_ZONES) - TIMING_MS;
+    if (ms == g->timing) { g->need_display = 1; return; }
+    g->timing = ms;
+    publish(g);
+}
+
 static void set_param(gen_t *g, int32_t i, float n);
 static void setParameter(AEffect *e, int32_t i, float n) {
     gen_t *g = e->object;
@@ -1013,10 +1092,11 @@ static void set_param(gen_t *g, int32_t i, float n) {
         if (clamp01(n) != g->fx_raw) g->fx_report = 1;
         return;
     }
-    if (i >= P_SHOW0 && i < NALL) {     /* and the pictures */
+    if (i >= P_SHOW0 && i < P_TIMING) {     /* and the pictures */
         if (clamp01(n) != g->show_raw[i - P_SHOW0]) g->show_report[i - P_SHOW0] = 1;
         return;
     }
+    if (i >= P_TIMING && i < NALL) { set_more(g, i - P_TIMING, clamp01(n)); return; }
     if (i < 0 || i >= NPARAMS) return;
     n = clamp01(n);
     int first = !g->seen[i];
@@ -1065,7 +1145,7 @@ static void set_param(gen_t *g, int32_t i, float n) {
 static float getParameter(AEffect *e, int32_t i) {
     gen_t *g = e->object;
     return i >= 0 && i < NPARAMS ? g->raw[i] : i >= P_LANE0 && i < NHOST ? g->lane_raw[i - P_LANE0] : i == P_FX ? g->fx_raw
-         : i >= P_SHOW0 && i < NALL ? g->show_raw[i - P_SHOW0] : 0;
+         : i >= P_SHOW0 && i < P_TIMING ? g->show_raw[i - P_SHOW0] : i >= P_TIMING && i < NALL ? g->more_raw[i - P_TIMING] : 0;
 }
 
 /* ---- the audio side ------------------------------------------------------------------------ */
@@ -1112,6 +1192,16 @@ static int roll_vel(int k, double T, double e) {
     return 50 + (int)((77 * (c < 16 ? c : 16) + 8) / 16);
 }
 
+/* Timing: how far a hit at t moves. Every drum but the kick, by the same ms at any tempo, and inside its own bar: a
+ * sequence can be one bar long, and a hit pulled over the bar line would play twice there or not at all. Early
+ * stops at the bar's start and late just short of its end; a hit Feel has already put past either stays put. */
+static double timing_shift(double t, int pad, int timing, double tempo) {
+    if (!timing || pad == KICK_PAD) return 0;
+    double bar = LOOP_PPQ / 2, at = wrap(t, LOOP_PPQ), to = at + timing * tempo / 60000.0;
+    double first = at < bar - SLOT + 1e-9 ? 0 : bar, last = first + bar - 1.0 / 96.0;
+    return (timing < 0 ? fmin(at, fmax(to, first)) : fmax(at, fmin(to, last))) - at;
+}
+
 /* The hits the 32nd at song position T plays, given the effects on then. */
 static int slot_hits(const gen_t *g, double T, double tempo, hit_t *out) {
     double c = T + g->clk_off;
@@ -1131,7 +1221,7 @@ static int slot_hits(const gen_t *g, double T, double tempo, hit_t *out) {
     }
     int j = (int)lround(q / SLOT) % SLOTS;
     for (int i = L->first[j]; i < L->first[j + 1] && n < MAX_SLOT_HITS; i++)
-        out[n++] = (hit_t){T + L->ev[i].d, L->ev[i].pad, L->ev[i].note, L->ev[i].vel};
+        out[n++] = (hit_t){T + L->ev[i].d, L->ev[i].pad, L->ev[i].note, L->ev[i].vel, 0};
     for (int k = FX_ROLL_SNARE; k <= FX_ROLL_KICK; k++) {
         if (!act[k]) continue;
         int pad = k == FX_ROLL_KICK ? KICK_PAD : SNARE_PAD, v = roll_vel(k, T, c - g->pfx[k].start), has = 0;
@@ -1139,14 +1229,16 @@ static int slot_hits(const gen_t *g, double T, double tempo, hit_t *out) {
         for (int i = 0; i < n;)   /* two hits of one drum on one 32nd: the louder plays */
             if (out[i].pad == pad && out[i].vel <= v) out[i] = out[--n];
             else has |= out[i++].pad == pad;
-        if (!has && n < MAX_SLOT_HITS) out[n++] = (hit_t){T, (uint8_t)pad, PAD_NOTE[pad], (uint8_t)v};
+        if (!has && n < MAX_SLOT_HITS) out[n++] = (hit_t){T, (uint8_t)pad, PAD_NOTE[pad], (uint8_t)v, 0};
     }
+    if (g->live.timing)   /* after each hit has its 32nd, so Timing never changes what a punch-in does */
+        for (int i = 0; i < n; i++) out[i].t += timing_shift(out[i].t, out[i].pad, g->live.timing, tempo);
     if (act[FX_FLAM]) {
         double lead = FLAM_S * tempo / 60.0;
         for (int i = 0, m = n; i < m && n < MAX_SLOT_HITS; i++)
             if (out[i].pad == SNARE_PAD) {
                 long v = lround(out[i].vel * FLAM_VEL);
-                out[n++] = (hit_t){out[i].t - lead, SNARE_PAD, out[i].note, (uint8_t)(v < 1 ? 1 : v)};
+                out[n++] = (hit_t){out[i].t - lead, SNARE_PAD, out[i].note, (uint8_t)(v < 1 ? 1 : v), 1};
             }
     }
     if (act[FX_DROP]) {
@@ -1160,8 +1252,14 @@ static int slot_hits(const gen_t *g, double T, double tempo, hit_t *out) {
 static void open_slot(gen_t *g, double T, double tempo) {
     hit_t h[MAX_SLOT_HITS];
     int n = slot_hits(g, T, tempo, h);
-    for (int i = 0; i < n && g->npend < MAX_PEND; i++)
-        g->pend[g->npend++] = (pend_t){h[i].t, T, h[i].note, h[i].vel};
+    for (int i = 0; i < n && g->npend < MAX_PEND; i++) {
+        hit_t *x = &h[i];
+        if ((g->once || g->live.timing) && T <= g->heard[x->pad] + 1e-9) continue;   /* heard already, earlier */
+        /* Play pressed on this very 32nd, and Timing would have it gone: it plays now */
+        if (g->live.timing && !x->grace && T <= g->started + 1e-9 && x->t < g->started) x->t = g->started;
+        if (!x->grace && x->t < g->turned) x->t = g->turned;   /* made due in the past by a turn or a press: now */
+        g->pend[g->npend++] = (pend_t){x->t, T, x->pad, x->note, x->vel, x->grace};
+    }
 }
 
 /* A press or release changes what the 32nds from B on play: forget what was worked out for them. */
@@ -1176,6 +1274,26 @@ static void reopen(gen_t *g, double b) {
 static void restart_slots(gen_t *g, double start) {
     g->npend = 0;
     g->next_slot = (floor((start - HALF_SLOT) / SLOT) + 1) * SLOT;
+    g->started = start;
+    g->once = 0;
+    g->turned = -INFINITY;
+    for (int k = 0; k < 16; k++) g->heard[k] = -INFINITY;
+}
+
+/* A new list, as of the block about to play: a 32nd worked out from the old groove plays from the new one, and
+ * one already heard stays heard. With Timing on, a late hit of a 32nd already behind still has to play. */
+static void new_list(gen_t *g, int was) {
+    double b = (floor((g->next_ppq - HALF_SLOT) / SLOT) + 1) * SLOT;
+    if (!was && !g->live.timing) {
+        g->npend = 0;
+    } else {
+        for (int k = 0; k < g->npend;)
+            if (g->playing && g->pend[k].slot < b - 1e-9) k++;
+            else g->pend[k] = g->pend[--g->npend];
+        g->once = 1;
+        if (g->playing && was != g->live.timing) g->turned = g->next_ppq;
+    }
+    if (g->playing) g->next_slot = b;
 }
 
 static void fx_clear(gen_t *g) {
@@ -1250,14 +1368,22 @@ static void midi_in(gen_t *g, int st, int note, int vel, double t, uint64_t at, 
         }
         if (at > g->echo_until[note]) g->echo_on[note] = 0;   /* anything older has expired */
         int pad = pad_of(g, note);
-        if (pad < 0 || !playing) return;
+        if (pad < 0) return;
+        if (g->waiting) {   /* held until the take starts, it starts with it */
+            if (g->nkept < MAX_KEPT) { g->kept[g->nkept].note = (uint8_t)note; g->kept[g->nkept++].pad = (uint8_t)pad; }
+            return;
+        }
+        if (!playing) return;
         g->pressed[note] = (uint8_t)pad;
         if (g->npadlog < 200) { g->npadlog++; tnote(g, T_PAD, note, pad); }
         fx_down(g, PAD_FX[pad], t);
     } else {
         if (g->echo_off[note] && vel == 0) { g->echo_off[note]--; return; }
-        int pad = g->pressed[note];
+        int pad = g->pressed[note], m = 0;
         g->pressed[note] = 255;
+        for (int k = 0; k < g->nkept; k++)
+            if (g->kept[k].note != note) g->kept[m++] = g->kept[k];
+        g->nkept = m;
         if (pad != 255 && playing) fx_up(g, PAD_FX[pad], t);
     }
 }
@@ -1294,6 +1420,57 @@ static void fx_text(int code, char *out, size_t len) {
     copy_str(out, t, len);
 }
 
+/* MPC reports a count-in as playing, flags and all, so Frank works it out. At the press MPC names the bar
+ * playing will begin in, but while it counts the position runs from somewhere else, any place in the sequence,
+ * and wraps with it; the bar stays put, and when the count is over the position jumps to where playing begins
+ * (MPC OS 3.11.0 on a Live III, eight counts of eight). So a start that isn't on its bar waits, until:
+ *   - the position jumps to the named bar, and not because the sequence came round: the count is over. When MPC names
+ *     no loop to tell that by, a bar has to have nearly gone by;
+ *   - the named bar moves: this was no count but Play from the middle of a bar, and Frank comes in on the bar;
+ *   - a whole bar has gone by: no count seen is longer, so nothing MPC reports can keep Frank silent for more than that.
+ * Play again from where it stopped needs no wait. Returns 1 to wait, 0 to play, and then `from` is where the
+ * hits begin. */
+static int came_round(const VstTimeInfo *ti, double was, double start, double step) {   /* the sequence looped */
+    return (ti->flags & kVstCyclePosValid) && ti->cycleEndPos > ti->cycleStartPos &&
+           fabs(was - ti->cycleEndPos) < 2 * step && fabs(start - ti->cycleStartPos) < 2 * step;
+}
+static int count_in(gen_t *g, const VstTimeInfo *ti, double start, double step, double *from) {
+    int f = ti->flags;
+    double bar = ti->barStartPos, len = 4;
+    *from = start;
+    if (!(f & kVstBarsValid)) { g->waiting = 0; return 0; }
+    if ((f & kVstTimeSigValid) && ti->timeSigNumerator > 0 && ti->timeSigDenominator > 0)
+        len = 4.0 * ti->timeSigNumerator / ti->timeSigDenominator;
+    int near_bar = fabs(start - bar) < 2 * step;
+    if (!g->waiting) {
+        if (fabs(start - bar) < REST_PPQ) { *from = fmin(start, bar); return 0; }
+        double again = start - g->rest_ppq, loop = f & kVstCyclePosValid ? ti->cycleEndPos - ti->cycleStartPos : 0;
+        if (fabs(again) < REST_PPQ || fabs(again + loop) < REST_PPQ) return 0;   /* or stopped as it came round */
+        g->waiting = 1;
+        g->nkept = 0;
+        g->wait_bar = bar;
+        g->wait_for = len;
+        g->waited = 0;
+        tnote(g, T_WAIT, start, bar);
+    } else {
+        int jump = fabs(start - g->wait_next) > 0.01;
+        int full = g->waited > g->wait_for - fmax(3 * step, 0.0125), exact = fabs(start - bar) < HAIR_PPQ;
+        int loop = (f & kVstCyclePosValid) && ti->cycleEndPos > ti->cycleStartPos;
+        int other = jump && !came_round(ti, g->wait_next, start, step);   /* not the sequence coming round */
+        int over = near_bar && (full ? exact || other : loop && other);
+        int moved = fabs(bar - g->wait_bar) > HAIR_PPQ;
+        if (over || moved || g->waited > g->wait_for + 4 * step) {
+            g->waiting = 0;
+            /* a block or two past the bar line: what was due on it plays now */
+            if (near_bar) *from = fmin(start, bar);
+            return 0;
+        }
+    }
+    g->waited += step;
+    g->wait_next = start + step;
+    return 1;
+}
+
 static void run(AEffect *e, float **out, int32_t n, int accumulate) {
     gen_t *g = e->object;
     if (!accumulate) {
@@ -1301,12 +1478,11 @@ static void run(AEffect *e, float **out, int32_t n, int accumulate) {
         memset(out[1], 0, n * sizeof(float));
     }
     if (__atomic_load_n(&g->have_pending, __ATOMIC_ACQUIRE) && pthread_mutex_trylock(&g->lock) == 0) {
+        int was = g->live.timing;
         memcpy(&g->live, &g->pending, sizeof g->live);
         __atomic_store_n(&g->have_pending, 0, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&g->lock);
-        /* a 32nd worked out from the old groove plays from the new one; one already heard stays heard */
-        g->npend = 0;
-        if (g->playing) g->next_slot = (floor((g->next_ppq - HALF_SLOT) / SLOT) + 1) * SLOT;
+        new_list(g, was);
     }
     for (int i = 0; i < NPARAMS; i++)
         if (g->report[i]) {
@@ -1323,17 +1499,30 @@ static void run(AEffect *e, float **out, int32_t n, int accumulate) {
             g->show_report[i] = 0;
             g->master(e, audioMasterAutomate, P_SHOW0 + i, 0, 0, g->show_raw[i]);
         }
+    for (int i = 0; i < NMORE; i++)
+        if (g->more_report[i]) {
+            g->more_report[i] = 0;
+            g->master(e, audioMasterAutomate, P_TIMING + i, 0, 0, g->more_raw[i]);
+        }
     if (g->need_display) {
         g->need_display = 0;
         g->master(e, audioMasterUpdateDisplay, 0, 0, 0, 0.0f);
     }
 
-    VstTimeInfo *ti = (VstTimeInfo *)g->master(e, audioMasterGetTime, 0, kVstPpqPosValid | kVstTempoValid, 0, 0);
+    VstTimeInfo *ti = (VstTimeInfo *)g->master(e, audioMasterGetTime, 0, kVstPpqPosValid | kVstTempoValid | kVstBarsValid |
+                                               kVstCyclePosValid | kVstTimeSigValid, 0, 0);
     int play = ti && (ti->flags & kVstTransportPlaying) && (ti->flags & kVstPpqPosValid) &&
                (ti->flags & kVstTempoValid) && ti->tempo > 0;
+    double first = 0;
+    int was_waiting = g->waiting;
+    if (play && !g->playing && count_in(g, ti, ti->ppqPos, n * ti->tempo / 60.0 / g->sr, &first)) play = 0;
     if (!play) {
-        if (g->playing) { note_off_all(g); tnote(g, T_STOP, g->next_ppq, 0); }
+        if (g->playing) { note_off_all(g); tnote(g, T_STOP, g->next_ppq, 0); g->rest_ppq = g->next_ppq; }
         g->playing = 0;
+        if (!(ti && (ti->flags & kVstTransportPlaying))) {
+            if (g->waiting) g->rest_ppq = g->wait_next;
+            g->waiting = g->nkept = 0;
+        }
         /* effects end with the transport, and a pad held through a stop is forgotten */
         for (int k = 0; k < g->nin; k++) midi_in(g, g->in[k].st, g->in[k].note, g->in[k].vel, 0, g->now + g->in[k].delta, 0);
         g->nin = 0;
@@ -1346,23 +1535,39 @@ static void run(AEffect *e, float **out, int32_t n, int accumulate) {
     double from = g->next_ppq;   /* where the last block ended: MPC's own count can land a hair past it, and a hit
                                   * between the two was dropped until 1.6.0 */
     if (!g->playing) {
-        from = start;
+        from = first;
         tnote(g, T_START, start, ti->tempo);
+        g->began = start;
+        g->nblock = 0;
         fx_clear(g);
         g->clk_off = 0;
-        restart_slots(g, start);
-    } else if (fabs(start - g->next_ppq) > 0.01) {   /* relocated or looped */
-        from = start;
+        restart_slots(g, first);
+        for (int k = 0; was_waiting && k < g->nkept; k++) {   /* the punch-ins held through the count */
+            g->pressed[g->kept[k].note] = g->kept[k].pad;
+            fx_down(g, PAD_FX[g->kept[k].pad], first);
+        }
+        g->nkept = 0;
+    } else if (fabs(start - g->next_ppq) > 0.01 &&   /* relocated or looped, where the count-in's end gives its first place twice */
+               !(g->nblock < 2 && fabs(start - g->began) < HAIR_PPQ)) {
+        /* MPC counts in 960ths, so a loop can land a hair before or past where the last block left off: what that
+         * block played past the end isn't played again, and what neither would have played is */
+        from = came_round(ti, g->next_ppq, start, end - start) ? ti->cycleStartPos + fmax(0, g->next_ppq - ti->cycleEndPos) : start;
         note_off_all(g);
         tnote(g, T_JUMP, g->next_ppq, start);
         g->clk_off += g->next_ppq - start;            /* the effects' clock runs on through the jump */
         restart_slots(g, start);
+        g->started = -INFINITY;   /* only Play pulls a hit up to where it began: the block that reached the loop has played it */
     }
     g->playing = 1;
+    g->nblock += g->nblock < 2;
     g->next_ppq = end;
 
-    for (int k = 0; k < g->nin; k++)   /* the pads, at their own moments in this block */
-        midi_in(g, g->in[k].st, g->in[k].note, g->in[k].vel, start + g->in[k].delta * rate, g->now + g->in[k].delta, 1);
+    for (int k = 0; k < g->nin; k++) {   /* the pads, at their own moments in this block */
+        double t = start + g->in[k].delta * rate;
+        midi_in(g, g->in[k].st, g->in[k].note, g->in[k].vel, t, g->now + g->in[k].delta, 1);
+        /* with an early Timing, what the press brings in on the next 16th may be due already: it plays now */
+        if (g->live.timing < 0) { g->once = 1; g->turned = fmax(g->turned, t); }
+    }
     g->nin = 0;
 
     for (int k = 0; k < g->nheld;)
@@ -1378,10 +1583,9 @@ static void run(AEffect *e, float **out, int32_t n, int accumulate) {
 
     /* The groove repeats every LOOP_PPQ, a 32nd at a time: each 32nd is worked out LEAD_PPQ ahead,
      * since Feel can play its hits early and Flam's grace hit is earlier still, and its hits go out
-     * in the block they fall in. Nothing sounds before position 0: a count-in reported as time
-     * before bar 1 stays silent, so the groove starts at the top rather than being recorded into
-     * the count. */
-    while (g->next_slot - LEAD_PPQ < end) {
+     * in the block they fall in. Nothing sounds before position 0. The count-in is count_in's. */
+    double lead = LEAD_PPQ + (g->live.timing < 0 ? -g->live.timing * ti->tempo / 60000.0 : 0);
+    while (g->next_slot - lead < end) {
         open_slot(g, g->next_slot, ti->tempo);
         g->next_slot += SLOT;
     }
@@ -1400,6 +1604,7 @@ static void run(AEffect *e, float **out, int32_t n, int accumulate) {
 #ifdef HOST_TEST
         g_send_ppq = due[k].t;
 #endif
+        if (!due[k].grace && due[k].slot > g->heard[due[k].pad]) g->heard[due[k].pad] = due[k].slot;
         note_on(g, due[k].note, due[k].vel, due[k].t);
     }
     fx_show(g, e, start + g->clk_off);
@@ -1430,13 +1635,14 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
     case effGetVendorString: copy_str(p, PLUG_VENDOR, 32); return 1;
     case effGetVendorVersion: return PLUG_VERSION;
     case effGetVstVersion: return 2400;
-    case effCanBeAutomated: return idx >= 0 && idx < NPARAMS;
+    case effCanBeAutomated: return (idx >= 0 && idx < NPARAMS) || (idx >= P_TIMING && idx < NALL);
     case effGetParamName:
         if (idx >= 0 && idx < NPARAMS) copy_str(p, PARAM_NAME[idx], 32);
         else if (idx >= P_LANE0 && idx < NHOST)
             snprintf(p, 32, "%s %d", LANE_DRUM[(idx - P_LANE0) / LANE_PAIRS], (idx - P_LANE0) % LANE_PAIRS + 1);
         else if (idx == P_FX) copy_str(p, "Punch-in", 32);
-        else if (idx >= P_SHOW0 && idx < NALL) {
+        else if (idx >= P_TIMING && idx < NALL) copy_str(p, MORE_NAME[idx - P_TIMING], 32);
+        else if (idx >= P_SHOW0 && idx < P_TIMING) {
             int k = idx - P_SHOW0;
             if (k == SHOW_FACE) copy_str(p, "Face", 32);
             else snprintf(p, 32, "%s %s", LANE_DRUM[k < NDRUM ? k : k - SHOW_BATT], k < NDRUM ? "Limb" : "Battery");
@@ -1469,7 +1675,12 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
             t[2] = 0;
         } else if (idx == P_FX) {
             fx_text(__atomic_load_n(&g->fx_code, __ATOMIC_ACQUIRE), p, 24);
-        } else if (idx >= P_SHOW0 && idx < NALL) {      /* the frame it shows */
+        } else if (idx == P_TIMING) {
+            if (g->timing) snprintf(p, 24, "%d ms %s", abs(g->timing), g->timing < 0 ? "early" : "late");
+            else copy_str(p, "0 ms", 24);
+        } else if (idx > P_TIMING && idx < NALL) {
+            copy_str(p, "Tap", 24);
+        } else if (idx >= P_SHOW0 && idx < P_TIMING) {      /* the frame it shows */
             int k = idx - P_SHOW0, frames = k < NDRUM ? 2 * TAKES : k == SHOW_FACE ? NFEEL : NDENS;
             snprintf(p, 24, "%d", (int)(g->show_raw[k] * frames) + 1);
         } else return 0;
@@ -1499,6 +1710,7 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
         memcpy(s->magic, STATE_MAGIC, 4);
         s->version = STATE_VERSION;
         memcpy(s->raw, g->raw, sizeof s->raw);
+        s->timing = g->more_raw[0];
         *(void **)p = s;
         return sizeof *s;
     }
@@ -1510,9 +1722,11 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
         }
         pthread_mutex_lock(&g->edit);
         g->back.at = 0;
-        if (old->version == 4 && v >= (intptr_t)sizeof(state_t)) {
+        float timing = 0.5f;
+        if (old->version == 4 && v >= (intptr_t)STATE_V4_SIZE) {
             const state_t *s = p;
             for (int i = 0; i < NPARAMS; i++) apply_param(g, i, clamp01(s->raw[i]));
+            if (v >= (intptr_t)sizeof *s) timing = clamp01(s->timing);
         } else if (old->version == 2 || old->version == 3) {
             int stop = old->version == 2 ? (old->feel < NFEEL ? old->feel : 0)
                                          : nearest_stop(old->feel <= FEEL_MAX ? old->feel : 0);
@@ -1524,6 +1738,9 @@ static intptr_t dispatcher(AEffect *e, int32_t op, int32_t idx, intptr_t v, void
             return 0;
         }
         for (int i = 0; i < NPARAMS; i++) g->seen[i] = 1;
+        g->timing_seen = 1;
+        g->more_raw[0] = timing;
+        g->timing = zone_of(timing, TIMING_ZONES) - TIMING_MS;
         publish(g);
         logf_("restored groove %d \"%s\"", g->index + 1, g->groove.name);
         pthread_mutex_unlock(&g->edit);
@@ -1538,6 +1755,7 @@ __attribute__((visibility("default"))) AEffect *VSTPluginMain(audioMasterCallbac
     if (!g) return NULL;
     g->master = master;
     g->sr = 44100;
+    g->rest_ppq = -INFINITY;
     pthread_mutex_init(&g->lock, NULL);
     pthread_mutexattr_t a;
     pthread_mutexattr_init(&a);
@@ -1549,6 +1767,8 @@ __attribute__((visibility("default"))) AEffect *VSTPluginMain(audioMasterCallbac
     load_groove(g, (int)(t % GROOVES));
     g->raw[P_GROOVE] = (float)g->index / (GROOVES - 1);
     g->raw[P_FEEL] = 0.5f / NFEEL;   /* the middle of Mechanical's zone */
+    g->more_raw[0] = 0.5f;           /* Timing in the middle: none */
+    g->dice = t;
     for (int d = 0; d < NDRUM; d++) {
         g->raw[P_TAKE0 + d] = 0.5f / TAKES;                   /* the middle of Original */
         g->dens[d] = DENS_PLAYED;

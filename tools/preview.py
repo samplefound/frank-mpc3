@@ -29,9 +29,10 @@ def values():
         return {int(i): (words, float(v)) for i, _, words, v in rows}
     out = {at.P_GROOVE: ("1 Groove", 0.0), at.P_FEEL: ("Mechanical", 0.1), at.P_FX: ("2 BARS", 0.0), at.P_FACE: ("", 0.1)}
     for d in range(4):
-        out.update({at.P_TAKE0 + d: ("Original", 0.5 / at.TAKES), at.P_DENS0 + d: ("As played", 0.5), at.P_MUTE0 + d: ("Playing", 0.0),
+        out.update({at.P_TAKE0 + d: ("Original", 0.5 / at.TAKES), at.P_DENS0 + d: ("As played", 0.5), at.P_MUTE0 + d: ("Playing", 0.0), at.P_TIMING: ("0 ms", 0.5),
                     at.P_LIMB0 + d: ("", 0.5 / at.LIMB_FRAMES), at.P_BATT0 + d: ("", 0.5)})
     out.update({at.P_LANE0 + q: ("", 0.5 / at.LANE_FRAMES) for q in range(4 * at.LANE_PAIRS)})
+    out.update({at.P_TAP0 + k: ("", 0.0) for k in range(len(at.TAPS))})
     return out
 
 

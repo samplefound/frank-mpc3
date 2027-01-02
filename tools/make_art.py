@@ -72,10 +72,11 @@ def background():
     body = svg(frank_parts.body(), (0, 0, w, h), SS)
     img.paste(body, (x * SS, y * SS), body)
 
-    for box in [(400, 52, 1, 536), (0, 355, 400, 1), (200, 355, 1, 233), (400, 253, 880, 1)]:
+    for box in [(400, 52, 1, 536), (0, 355, 400, 1), (at.GROOVE_W, 355, 1, 233), (at.GROOVE_W + 1, 471, 231, 1), (400, 253, 880, 1)]:
         rect(d, box, LINE)
-    for name, cx in (("GROOVE", 100), ("FEEL", 300)):
-        label(d, (cx - 92, 372, 184, 26), name, 17, INK_2, "m")
+    label(d, (0, 358, at.GROOVE_W, 24), "GROOVE", 16, INK_2, "m")
+    for name, cy in (("FEEL", 414), ("TIMING", 530)):
+        label(d, (at.GROOVE_W + 1 + at.VALUE_X, cy - 38, 114, 24), name, 16, INK_2)
 
     # the lanes: each drum's name and its 32 steps, silent until a lane's own picture covers them
     for i, top in enumerate(at.LANE_TOPS):
@@ -121,6 +122,20 @@ def mute_button(i, muted):
     return img.resize((w, h), Image.LANCZOS)
 
 
+def tap_button(tap, pressed):
+    """A press, not a state: an outline in Frank's color, filled for as long as MPC shows it pressed."""
+    _, _, w, h = tap["box"]
+    img = Image.new("RGB", (w * SS, h * SS), at.FRANK if pressed else GROUND)
+    d = ImageDraw.Draw(img)
+    rect(d, (0, 0, w, h), outline=at.FRANK, width=2)
+    if "hint" in tap:
+        text(d, (14, 0, 60, h), tap["word"], oswald(23), ON if pressed else INK)
+        label(d, (60, 1, w - 74, h), tap["hint"], 15, ON if pressed else INK_2, "r")
+    else:
+        text(d, (0, 0, w, h), tap["word"], oswald(23), ON if pressed else INK, "m")
+    return img.resize((w, h), Image.LANCZOS)
+
+
 def veil():
     """What lies over a drum's lane: nothing while it plays, most of the screen's ground while muted."""
     off = Image.new("RGBA", at.VEIL, rgb(CRT) + (round(255 * at.VEILED),))
@@ -152,8 +167,8 @@ def battery_strip(i):
 
 
 def limb_strip(i):
-    """Every take's part, then every one again dimmed. The ghost's string goes behind the near hand, which is
-    printed, so the arm's shape is cut out of it."""
+    """Seven kinds, then the same with one stitch and with two, then all 21 again dimmed; groove 1's takes, in
+    order. The ghost's string goes behind the near hand, which is printed, so the arm's shape is cut out of it."""
     box = at.LIMBS[i]
     small = lambda im: im.resize((box[2], box[3]), Image.LANCZOS)
     arm = svg(frank_parts.near_arm(), box, SPIN).getchannel("A") if DRUMS[i] == "Ghosts" else None
@@ -181,6 +196,8 @@ def main():
         art.update({"head_%s.png" % name: strip([head(i, 0), head(i, 1)]), "lane_%s.png" % name: lane_strip(i),
                     "battery_%s.png" % name: battery_strip(i), "limb_%s.png" % name: limb_strip(i),
                     "mute_%s_playing.png" % name: mute_button(i, 0), "mute_%s_muted.png" % name: mute_button(i, 1)})
+    for tap, name in zip(at.TAPS, at.TAP_FILES):
+        art.update({"%s_up.png" % name: tap_button(tap, 0), "%s_down.png" % name: tap_button(tap, 1)})
     held = 0
     for name, im in sorted(art.items()):
         path = os.path.join(OUT, name)

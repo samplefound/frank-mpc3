@@ -37,7 +37,7 @@ typedef struct {
 typedef struct { double ppq; int on, ch, note, vel; } sent_t;
 enum { P_GROOVE, P_FEEL, P_TAKE0 = 2, P_DENS0 = 6, P_MUTE0 = 10, NPARAMS = 14 };
 enum { P_LANE0 = NPARAMS, NLANE = 64, NHOST = NPARAMS + NLANE };   /* since 1.1.2: 16 pairs of steps a drum */
-typedef struct { char magic[4]; uint8_t version, reserved[3]; float raw[NPARAMS]; } state_t;
+typedef struct { char magic[4]; uint8_t version, reserved[3]; float raw[NPARAMS], timing; } state_t;   /* timing since 1.7 */
 typedef struct { char magic[4]; uint8_t version, feel; uint16_t groove; } state_v3_t;
 typedef uint8_t grid_t[16][32];
 typedef struct { int32_t type, byteSize, deltaFrames, flags; char data[16]; } VstEvent;
@@ -47,7 +47,8 @@ typedef struct {
     char detune, noteOffVelocity, reserved1, reserved2;
 } VstMidiEvent;
 typedef struct { int32_t numEvents; intptr_t reserved; VstEvent *events[2]; } VstEvents;
-enum { P_FX = NHOST, P_SHOW0 = NHOST + 1, NSHOW = 9, NALL = P_SHOW0 + NSHOW };
+enum { P_FX = NHOST, P_SHOW0 = NHOST + 1, NSHOW = 9 };
+enum { P_TIMING = P_SHOW0 + NSHOW, P_BACK10, P_ON10, P_JOLT, NALL };   /* since 1.7 */
 /* P_FX since 1.3: the screen's corner, what is punched in. P_SHOW0 since 1.6: the pictures, four
  * limbs, the face, four batteries */
 
@@ -62,7 +63,7 @@ static const char *const DENS_WORD[] = {"Sparsest", "Sparser", "Sparse", "As pla
 
 #define N 128
 #define SR 44100.0
-#define TEMPO 120.0
+static double TEMPO = 120.0;
 #define BLOCK_PPQ (N * TEMPO / 60.0 / SR)
 
 static VstTimeInfo ti;
@@ -75,11 +76,11 @@ static void (*grid_of)(AEffect *, grid_t);
 static void (*base_of)(AEffect *, grid_t);
 static int (*set_of)(AEffect *);
 static float bufL[N], bufR[N], *outs[2] = {bufL, bufR};
-static int failures;
+static int failures, asked;
 
 static intptr_t host(AEffect *e, int32_t op, int32_t idx, intptr_t v, void *p, float o) {
     (void)e; (void)v; (void)p;
-    if (op == 7) return (intptr_t)&ti;
+    if (op == 7) { asked = (int)v; return (intptr_t)&ti; }
     if (op == 42) n_display++;
     if (op == 0) { n_automate++; told[idx & 255] = o; n_drums += idx >= P_TAKE0 && idx < NPARAMS; last_automate_index = idx; last_automate_value = o; }
     if (op == 1) return 2400;
@@ -140,7 +141,8 @@ static int lanes_off(AEffect *fx) {
     return off;
 }
 /* How many pictures disagree with the knobs' own words, which are what a person reads beside them.
- * A limb is its take, 0 to 20, and 21 more when the drum is muted, of 42; the face is Feel's stop of
+ * A limb is one of seven kinds and up to two stitches, from the take and the groove's number as on the OP-1 Field
+ * (its pack/creature.h), and 21 more when the drum is muted, of 42; the face is Feel's stop of
  * 5; a battery is Density's zone of 7. Each is the middle of its frame's share. */
 static int pictures_off(AEffect *fx) {
     char buf[64];
@@ -148,6 +150,9 @@ static int pictures_off(AEffect *fx) {
     for (int d = 0; d < 4; d++) {
         display(fx, P_TAKE0 + d, buf);
         int f = !strcmp(buf, "Original") ? 0 : atoi(strpbrk(buf, "0123456789"));
+        static const int mult[4] = {1, 3, 5, 2};
+        int kind = (f + groove_of(fx) * mult[d]) % 7, stitches = f >= 14 ? 2 : f >= 7;
+        f = stitches * 7 + kind;
         display(fx, P_MUTE0 + d, buf);
         if (!strcmp(buf, "Muted")) f += TAKES;
         off += fx->getParameter(fx, P_SHOW0 + d) != (f + 0.5f) / 42;
@@ -381,6 +386,694 @@ static double play_acts(AEffect *fx, const act_t *a, int na, double to) {
         else pad_up(fx, a[i].pad);
     }
     return play(fx, ppq, to);
+}
+
+static float tm_pos(int ms) { return (ms + 40.5f) / 81; }
+
+/* ---- since 1.7: the MPC's count-in ------------------------------------------------------------
+ * As a Live III on MPC OS 3.11.0 reports it: playing from the press, the bar playing will begin in named and still, the
+ * position running from anywhere in the sequence and wrapping with it for a bar less a block or two, then a jump to the
+ * bar. Positions are whole 960ths of a beat. */
+typedef struct { double len, beats; int num, den; } seq_t;   /* the sequence, and its bar, in beats */
+static double tick(double x) { return floor(x * 960 + 1e-6) / 960; }
+static void mblock(AEffect *fx, const seq_t *q, double ppq, double bar, int playing) {
+    ti.ppqPos = playing ? tick(ppq) : 0;
+    ti.tempo = TEMPO;
+    ti.barStartPos = bar;
+    ti.cycleStartPos = 0;
+    ti.cycleEndPos = q->len;
+    ti.timeSigNumerator = q->num;
+    ti.timeSigDenominator = q->den;
+    ti.flags = (playing ? 2 : 0) | 0x7fc4;
+    fx->processReplacing(fx, NULL, outs, N);
+}
+static double bar_of(const seq_t *q, double ppq) { return floor((ppq + 0.0011) / q->beats) * q->beats; }
+/* `n` blocks of the sequence playing from `from`; returns where it got to */
+static double mplay(AEffect *fx, const seq_t *q, double from, int n) {
+    double p = from;
+    for (int b = 0; b < n; b++) {
+        double bar = bar_of(q, p);
+        mblock(fx, q, p, bar >= q->len ? 0 : bar, 1);
+        p += BLOCK_PPQ;
+        if (p >= q->len) p -= q->len;
+    }
+    return p;
+}
+static double mcount(AEffect *fx, const seq_t *q, double from, double bar, int n) {   /* n blocks of a count */
+    double p = from;
+    for (int b = 0; b < n; b++) { mblock(fx, q, p, bar, 1); p += BLOCK_PPQ; if (p >= q->len) p -= q->len; }
+    return p;
+}
+static int count_blocks(const seq_t *q) { return (int)ceil(q->beats / BLOCK_PPQ) - 1; }
+static void mstop(AEffect *fx, const seq_t *q, double at) { mblock(fx, q, 0, bar_of(q, at), 0); }
+static int sounded(void) { const sent_t *s; int n = take_sent(&s), on = 0; for (int i = 0; i < n; i++) on += s[i].on; return on; }
+/* What was sent since clear_sent, kept, so two ways to the same take can be compared note for note. */
+static int keep(sent_t *to) { const sent_t *s; int n = take_sent(&s), m = 0; for (int i = 0; i < n && m < 4096; i++) if (s[i].on) to[m++] = s[i]; return m; }
+static void same_take(const sent_t *a, int na, const sent_t *b, int nb, const char *what) {
+    CHECK(na > 0 && na == nb, "%s: %d notes, where Play alone sends %d", what, nb, na);
+    for (int i = 0; i < na && i < nb; i++)
+        if (fabs(remainder(a[i].ppq - b[i].ppq, 16)) > 1e-9 || a[i].note != b[i].note || a[i].vel != b[i].vel) {
+            CHECK(0, "%s: note %d is (%.4f, %d), where Play alone sends (%.4f, %d)", what, i, b[i].ppq, b[i].note, a[i].ppq, a[i].note);
+            break;
+        }
+}
+static void check_count_in(AEffect *(*entry)(audioMasterCallback)) {
+    static sent_t want[4096], got[4096];
+    static const seq_t FOUR = {16, 4, 4, 4};
+    AEffect *p = entry(host);
+    double was = TEMPO;
+    char what[160];
+    set(p, P_GROOVE, 0.5f);
+    set(p, P_GROOVE, pos_of(54, GROOVES));
+    set(p, P_FEEL, 0.5f);
+
+    /* the eight counts read off the Live III */
+    static const struct { double at, bar, bpm; } SEEN[] = {{0.0123, 0, 90}, {12.9729, 0, 90}, {0.8229, 8, 90}, {14.3219, 8, 90},
+                                                           {1.4064, 0, 120}, {2.0239, 0, 120}, {8.9771, 0, 120}, {15.5813, 12, 120}};
+    for (int k = 0; k < 8; k++) {
+        TEMPO = SEEN[k].bpm;
+        snprintf(what, sizeof what, "the count from %.4f for bar %g", SEEN[k].at, SEEN[k].bar);
+        clear_sent();
+        double at = mplay(p, &FOUR, SEEN[k].bar, 3000);
+        int nw = keep(want);
+        mstop(p, &FOUR, at);
+        clear_sent();
+        mcount(p, &FOUR, SEEN[k].at, SEEN[k].bar, count_blocks(&FOUR));
+        CHECK(!sounded(), "%s: %d notes during it", what, sounded());
+        at = mplay(p, &FOUR, SEEN[k].bar, 3000);
+        same_take(want, nw, got, keep(got), what);
+        mstop(p, &FOUR, at);
+        balance(what);
+    }
+
+    CHECK((asked & 0x3e00) == 0x3e00, "asked the MPC only for %#x", asked);   /* position, tempo, bar, loop, meter */
+
+    /* any place, tempo, bar, meter, length of sequence and Timing; a take after a count is the take Play alone makes */
+    static const seq_t SEQS[] = {{4, 4, 4, 4}, {8, 4, 4, 4}, {12, 4, 4, 4}, {32, 4, 4, 4}, {3, 3, 3, 4}, {6, 3, 3, 4}, {12, 3, 6, 8}, {14, 3.5, 7, 8}};
+    uint32_t dice = 5;
+    for (int k = 0; k < 400; k++) {
+        const seq_t *q = &SEQS[k % 8];
+        dice = dice * 1664525u + 1013904223u;
+        double at = tick((dice >> 8) % 100003 / 100003.0 * q->len);
+        dice = dice * 1664525u + 1013904223u;
+        double bar = (dice >> 8) % (int)(q->len / q->beats) * q->beats;
+        if (fabs(at - bar) < 0.002) continue;
+        TEMPO = 60 + (dice >> 8) % 241;
+        set(p, P_TIMING, tm_pos((int)(k % 3 - 1) * 40));
+        snprintf(what, sizeof what, "count %d: from %.4f for bar %g of %g beats at %g BPM", k, at, bar, q->len, TEMPO);
+        clear_sent();
+        double e = mplay(p, q, bar, 1500);
+        int nw = keep(want);
+        mstop(p, q, e);
+        if (fabs(at - e) < 0.002) continue;   /* a count from the very spot the last take stopped on passes for Play again */
+        clear_sent();
+        mcount(p, q, at, bar, count_blocks(q) - k % 2);
+        CHECK(!sounded(), "%s: %d notes during it", what, sounded());
+        if (k % 3) mblock(p, q, bar, bar, 1);   /* the MPC mostly gives the place the count ends on twice */
+        e = mplay(p, q, bar, 1500);
+        same_take(want, nw, got, keep(got), what);
+        mstop(p, q, e);
+        balance(what);
+    }
+    TEMPO = 120;
+    set(p, P_TIMING, 0.5f);
+
+    /* Play again from where it stopped, in the middle of a bar: no wait, and the hits that Play alone would send */
+    for (int k = 0; k < 20; k++) {
+        clear_sent();
+        double e = mplay(p, &FOUR, 0, 300 + 97 * k);
+        mstop(p, &FOUR, e);
+        clear_sent();
+        mplay(p, &FOUR, e, 1400);
+        int ng = keep(got);
+        stop(p);
+        clear_sent();
+        double x = e;   /* the same, from an MPC that names no bar */
+        for (int b = 0; b < 1400; b++) { block(p, tick(x), 1); x += BLOCK_PPQ; if (x >= 16) x -= 16; }
+        int nw = keep(want);
+        stop(p);
+        same_take(want, nw, got, ng, "Play again from mid-bar");
+    }
+
+    /* Play from the middle of a bar it did not stop in looks like a count until the bar line: in on that bar, beat 1 included */
+    for (int k = 0; k < 40; k++) {
+        set(p, P_TIMING, tm_pos(k % 3 * 40 - 40));
+        double from = 0.25 + k * 0.3937, line = (floor(from / 4) + 1) * 4;
+        if (line >= 16) line = 0;
+        clear_sent();
+        double e = mplay(p, &FOUR, line, 1400);
+        int nw = keep(want);
+        mstop(p, &FOUR, e);
+        clear_sent();
+        double gap = (line ? line : 16) - from;
+        int blocks = (int)ceil(gap / BLOCK_PPQ);
+        e = mplay(p, &FOUR, from, blocks - 1);
+        CHECK(!sounded(), "Play from %.3f: %d notes before the bar", from, sounded());
+        e = mplay(p, &FOUR, e, 1401);
+        int ng = keep(got), end = 0;
+        while (end < nw && end < ng) end++;
+        snprintf(what, sizeof what, "Play from %.3f, in on the bar at %g", from, line);
+        CHECK(abs(nw - ng) <= 2, "%s: %d notes for %d", what, ng, nw);
+        same_take(want, end, got, end, what);
+        mstop(p, &FOUR, e);
+        balance(what);
+    }
+    set(p, P_TIMING, 0.5f);
+
+    /* a loop counted in whole 960ths, for long enough to meet every phase of a block: no hit lost or doubled at it */
+    for (int k = 0; k < 6; k++) {
+        static const double BPM[] = {90, 90, 120, 87, 133, 174};
+        TEMPO = BPM[k];
+        set(p, P_FEEL, 0.1f);
+        set(p, P_TIMING, tm_pos(k % 3 * 40 - 40));
+        grid_t grid;
+        grid_of(p, grid);
+        int due = 0, got8 = 0, loops = 300;
+        for (int pad = 0; pad < 16; pad++) for (int st = 0; st < 32; st++) due += grid[pad][st] > 0;
+        double pos = 0;
+        const seq_t two = {8, 4, 4, 4};
+        clear_sent();
+        for (int l = 0; l < loops;) {
+            double before = pos;
+            pos = mplay(p, &two, pos, 1);
+            if (pos < before) { l++; got8 += sounded(); clear_sent(); }
+        }
+        /* beat 1 of the pass after the last has sounded in its closing block, or is still to come */
+        int one = 0;
+        for (int pad = 0; pad < 16; pad++) one += grid[pad][0] > 0;
+        CHECK(got8 >= loops * due && got8 <= loops * due + one + 2, "looping at %g BPM, Timing %d: %d hits in %d loops of %d", TEMPO, k % 3 * 40 - 40, got8, loops, due);
+        mstop(p, &two, pos);
+    }
+    TEMPO = 120;
+    set(p, P_FEEL, 0.5f);
+    set(p, P_TIMING, 0.5f);
+
+    /* a hair off the bar at Play or at the end of a count: no wait, and beat 1 isn't lost */
+    set(p, P_FEEL, 0.1f);
+    for (int off = -2; off <= 3; off++)
+        for (int k = 0; k < 2; k++) {
+            if (!k && abs(off) > 1) continue;
+            clear_sent();
+            double e = mplay(p, &FOUR, 4, 1000);
+            int nw = keep(want);
+            mstop(p, &FOUR, e);
+            clear_sent();
+            if (k) mcount(p, &FOUR, 9.7, 4, count_blocks(&FOUR));
+            double x = 4 + off / 960.0 + 1e-7;
+            for (int b = 0; b < 1000; b++) { mblock(p, &FOUR, x, 4 * (b > 0 && x >= 8 - 1e-3 ? 2 : 1), 1); x += BLOCK_PPQ; }
+            snprintf(what, sizeof what, "%d ticks off the bar at %s", off, k ? "the end of a count" : "Play");
+            same_take(want, nw, got, keep(got), what);
+            mstop(p, &FOUR, 4);
+        }
+
+    set(p, P_FEEL, 0.5f);
+
+    /* a count shorter than any seen still ends where it jumps */
+    for (int off = 2; off <= 42; off += 8) {
+        clear_sent();
+        double e = mplay(p, &FOUR, 4, 1000);
+        int nw = keep(want);
+        mstop(p, &FOUR, e);
+        clear_sent();
+        mcount(p, &FOUR, 9.7, 4, count_blocks(&FOUR) - off);
+        e = mplay(p, &FOUR, 4, 1000);
+        snprintf(what, sizeof what, "a count %d blocks short", off);
+        same_take(want, nw, got, keep(got), what);
+        mstop(p, &FOUR, e);
+    }
+    /* a count that comes round to its own bar just before it ends isn't over there */
+    for (int off = 2; off < 30; off++) {
+        clear_sent();
+        double e = mplay(p, &FOUR, 0, 1000);
+        int nw = keep(want);
+        mstop(p, &FOUR, e);
+        clear_sent();
+        mcount(p, &FOUR, 12 + off / 960.0, 0, count_blocks(&FOUR));
+        int early = sounded();
+        e = mplay(p, &FOUR, 0, 1000);
+        snprintf(what, sizeof what, "a count from %d ticks past the last bar", off);
+        /* landing exactly on the bar, it can't be told from the end, and is a block or two early */
+        if (!early) same_take(want, nw, got, keep(got), what);
+        else CHECK(fabs(remainder(tick(12 + off / 960.0 + ceil((4 - off / 960.0) / BLOCK_PPQ) * BLOCK_PPQ), 16)) < 1e-6, "%s: %d notes during it", what, early);
+        mstop(p, &FOUR, e);
+    }
+    /* an MPC that names no loop: a count that comes round to its own bar isn't over there */
+    static const seq_t BLANK = {0, 4, 4, 4};
+    clear_sent();
+    { double x = 7.66; for (int b = 0; b < count_blocks(&FOUR); b++) { mblock(p, &BLANK, x, 0, 1); x += BLOCK_PPQ; if (x >= 8) x -= 8; } }
+    CHECK(!sounded(), "a count with no loop named played %d notes", sounded());
+    mstop(p, &FOUR, 0);
+
+    /* stopped in the block that comes round, then Play again: no wait */
+    {
+        double x = 15.0;
+        while (x < 16) { mblock(p, &FOUR, x, 12, 1); x += BLOCK_PPQ; }
+        mstop(p, &FOUR, 0);
+        clear_sent();
+        mplay(p, &FOUR, x - 16, 600);
+        CHECK(sounded() > 8, "Play again after a stop at the loop: %d notes", sounded());
+        mstop(p, &FOUR, 0);
+    }
+
+    /* stopped during the count: silent, and the next Play is at once */
+    clear_sent();
+    double e = mplay(p, &FOUR, 4, 2000);
+    int nw = keep(want);
+    mstop(p, &FOUR, e);
+    clear_sent();
+    mcount(p, &FOUR, 6.5, 4, 300);
+    mstop(p, &FOUR, 4);
+    CHECK(!sounded(), "a count stopped halfway played %d notes", sounded());
+    e = mplay(p, &FOUR, 4, 2000);
+    same_take(want, nw, got, keep(got), "Play after a count stopped halfway");
+    mstop(p, &FOUR, e);
+
+    clear_sent();
+    mcount(p, &FOUR, 6.5, 4, 500);
+    mstop(p, &FOUR, 4);
+    mcount(p, &FOUR, 9.1, 4, count_blocks(&FOUR));
+    CHECK(!sounded(), "a count after one stopped halfway: %d notes during it", sounded());
+    mstop(p, &FOUR, 4);
+    AEffect *n = entry(host);   /* a Frank who has never played has no place to play again from */
+    clear_sent();
+    mcount(n, &FOUR, 0, 4, count_blocks(&FOUR));
+    CHECK(!sounded(), "a new Frank's first count: %d notes during it", sounded());
+    mstop(n, &FOUR, 0);
+    n->dispatcher(n, 1, 0, 0, NULL, 0);
+
+    /* a punch-in held through the count is on from the take's first beat; one let go during it never plays */
+    for (int pad = 4; pad < 16; pad++) {
+        if (pad == 7) continue;
+        clear_sent();
+        pad_down(p, pad);
+        e = mplay(p, &FOUR, 0, 1);   /* pressed in the first block, at its start */
+        e = mplay(p, &FOUR, e, 1300);
+        pad_up(p, pad);
+        e = mplay(p, &FOUR, e, 700);
+        nw = keep(want);
+        mstop(p, &FOUR, e);
+        clear_sent();
+        mcount(p, &FOUR, 9.3, 0, 100);
+        pad_down(p, pad);
+        mcount(p, &FOUR, 9.3 + 100 * BLOCK_PPQ, 0, count_blocks(&FOUR) - 100);
+        e = mplay(p, &FOUR, 0, 1301);
+        pad_up(p, pad);
+        e = mplay(p, &FOUR, e, 700);
+        snprintf(what, sizeof what, "pad %d held through a count", pad + 1);
+        same_take(want, nw, got, keep(got), what);
+        mstop(p, &FOUR, e);
+    }
+    clear_sent();
+    e = mplay(p, &FOUR, 0, 2000);
+    nw = keep(want);
+    mstop(p, &FOUR, e);
+    clear_sent();
+    mcount(p, &FOUR, 9.3, 0, 100);
+    pad_down(p, 12);
+    mcount(p, &FOUR, 9.3 + 100 * BLOCK_PPQ, 0, 100);
+    pad_up(p, 12);
+    mcount(p, &FOUR, 9.3 + 200 * BLOCK_PPQ, 0, count_blocks(&FOUR) - 200);
+    e = mplay(p, &FOUR, 0, 2000);
+    same_take(want, nw, got, keep(got), "a pad let go during the count");
+    mstop(p, &FOUR, e);
+
+    /* whatever the MPC names, silence ends within a bar */
+    clear_sent();
+    mcount(p, &FOUR, 2.5, 12, (int)(4 / BLOCK_PPQ) + 8);
+    clear_sent();
+    mcount(p, &FOUR, 2.5 + 4, 12, 700);
+    CHECK(sounded() > 0, "a bar that never moves kept Frank silent");
+    mstop(p, &FOUR, 0);
+    static const seq_t THREE = {12, 3, 3, 4};
+    clear_sent();
+    mcount(p, &THREE, 2.5, 9, (int)(3 / BLOCK_PPQ) + 8);
+    clear_sent();
+    mcount(p, &THREE, 2.5 + 3, 9, (int)(0.9 / BLOCK_PPQ));
+    CHECK(sounded() > 0, "in 3/4 Frank waited longer than a bar");
+    mstop(p, &THREE, 0);
+    TEMPO = was;
+    p->dispatcher(p, 1, 0, 0, NULL, 0);
+}
+
+/* ---- since 1.7: Timing, 10 grooves back and on, Jolt ------------------------------------------ */
+static float groove_pos(int g) { return pos_of(g, GROOVES); }
+static void go(AEffect *p, int g) { set(p, P_GROOVE, 0.5f); if (g == 0 || g == 99) set(p, P_GROOVE, g ? 0.99f : 0.01f); set(p, P_GROOVE, groove_pos(g)); }
+static int notes_on(int count[16], double from, double to) {   /* how many hits each pad sent in [from, to) */
+    const sent_t *s;
+    int n = take_sent(&s), all = 0;
+    memset(count, 0, 16 * sizeof *count);
+    for (int i = 0; i < n; i++) if (s[i].on && s[i].ppq >= from && s[i].ppq < to) { count[s[i].note - 36]++; all++; }
+    return all;
+}
+/* The whole groove with Timing, from the plain one: every drum but the kick moves by the same ms and stays in the bar its
+ * 16th belongs to, a hit Feel already put past that bar's end staying where it is. */
+static int timed(AEffect *p, int ms, double to, exp_t *out) {
+    grid_t g;
+    grid_of(p, g);
+    int n = expected(g, &GEN_SETS[set_of(p)], feel_pct(p), 0, 8, out), m = 0;
+    static exp_t one[1024];
+    memcpy(one, out, n * sizeof *one);
+    for (double loop = 0; loop < to; loop += 8)
+        for (int k = 0; k < n; k++) {
+            double t = one[k].t, bar = floor(floor(t * 4 + 0.5) / 16) * 4, was = t;
+            if (one[k].note != 40) {
+                t += ms * TEMPO / 60000;
+                if (ms < 0 && t < bar) t = fmin(bar, was);
+                if (ms > 0 && t > bar + 4 - 1.0 / 96) t = fmax(bar + 4 - 1.0 / 96, was);
+            }
+            if (loop + t < to) out[m++] = (exp_t){loop + t, one[k].note, one[k].vel};
+        }
+    qsort(out, m, sizeof *out, cmp_exp);
+    return m;
+}
+static void since_17(AEffect *(*entry)(audioMasterCallback)) {
+    static exp_t want[8192];
+    char buf[64], what[120];
+    AEffect *p = entry(host);
+    block(p, 0, 0);
+    static const char *const more[4] = {"Timing", "Back 10", "On 10", "Jolt"};
+    CHECK(P_TIMING == 88 && p->numParams == 92, "the new controls moved: %d, of %d", P_TIMING, p->numParams);
+    for (int k = 0; k < 4; k++) {
+        p->dispatcher(p, 8, P_TIMING + k, 0, buf, 0);
+        CHECK(!strcmp(buf, more[k]), "param %d is %s", P_TIMING + k, buf);
+        CHECK(p->dispatcher(p, 26, P_TIMING + k, 0, NULL, 0) == 1, "%s can't be automated", more[k]);
+        CHECK(p->getParameter(p, P_TIMING + k) == (k ? 0.0f : 0.5f), "%s starts at %g", more[k], p->getParameter(p, P_TIMING + k));
+    }
+    display(p, P_TIMING, buf);
+    CHECK(!strcmp(buf, "0 ms"), "Timing starts on %s", buf);
+
+    /* the knob: 81 even steps, never snapped, one ms a click at most, a touch ignored and answered */
+    set(p, P_TIMING, 1);   /* a first value, as a project saved there sends */
+    display(p, P_TIMING, buf);
+    CHECK(!strcmp(buf, "40 ms late"), "a saved Timing of 1 reads %s", buf);
+    for (int ms = -40; ms <= 40; ms++) {
+        set(p, P_TIMING, tm_pos(ms));
+        display(p, P_TIMING, buf);
+        if (ms) snprintf(what, sizeof what, "%d ms %s", abs(ms), ms < 0 ? "early" : "late");
+        else strcpy(what, "0 ms");
+        CHECK(!strcmp(buf, what), "Timing at %d reads %s", ms, buf);
+        CHECK(p->getParameter(p, P_TIMING) == tm_pos(ms), "Timing was snapped at %d", ms);
+    }
+    for (int k = 0; k < 2; k++) {
+        float click = k ? 1 / 128.0f : 0.01f, v = 0.5f;
+        int last = 0;
+        set(p, P_TIMING, v);
+        while (v < 1) {
+            v = fminf(1, v + click);
+            set(p, P_TIMING, v);
+            CHECK(p->getParameter(p, P_TIMING) == v, "Timing was snapped from %g to %g", v, p->getParameter(p, P_TIMING));
+            display(p, P_TIMING, buf);
+            CHECK(atoi(buf) - last <= 1 && atoi(buf) >= last, "a click took Timing from %d to %s", last, buf);
+            last = atoi(buf);
+        }
+        CHECK(last == 40, "Timing's end is %d", last);
+    }
+    set(p, P_TIMING, tm_pos(-12));
+    for (int end = 0; end < 2; end++) {
+        n_automate = 0;
+        set(p, P_TIMING, end);
+        CHECK(p->getParameter(p, P_TIMING) == tm_pos(-12) && n_automate == 1 && last_automate_index == P_TIMING && last_automate_value == tm_pos(-12),
+              "a touch on Timing wasn't ignored and answered");
+    }
+
+    /* what it does: whole grooves, every Feel, four tempos */
+    for (int g = 0; g < GROOVES; g += 9)
+        for (int k = 0; k < 7; k++) {
+            static const int MS[7] = {-40, -17, -1, 0, 1, 23, 40};
+            static const double BPM[4] = {60, 93, 174, 300};
+            go(p, g);
+            set(p, P_FEEL, (g % 5 + 0.5f) / 5);
+            set(p, P_TIMING, tm_pos(MS[k]));
+            TEMPO = BPM[(g + k) % 4];
+            clear_sent();
+            double at = play(p, 0, 16);
+            stop(p);
+            snprintf(what, sizeof what, "groove %d, Timing %d at %.0f BPM", g + 1, MS[k], TEMPO);
+            compare_to(want, timed(p, MS[k], at, want), what);
+            balance(what);
+        }
+    TEMPO = 120;
+
+    /* turned while it plays, over and over: nothing lost or doubled. Played from 0 to 16 whole. */
+    for (int g = 0; g < GROOVES; g += 7) {
+        int got[16], due[16];
+        go(p, g);
+        set(p, P_FEEL, (g % 5 + 0.5f) / 5);
+        set(p, P_TIMING, 0.5f);
+        grid_t grid;
+        grid_of(p, grid);
+        clear_sent();
+        double ppq = 0;
+        for (int b = 0; ppq < 16 - 1e-9; b++) {
+            if (b % (3 + g % 5) == 0) { int k = b / (3 + g % 5) % 160; p->setParameter(p, P_TIMING, tm_pos(k < 80 ? k - 40 : 120 - k)); }
+            block(p, ppq, 1);
+            ppq += BLOCK_PPQ;
+        }
+        stop(p);
+        notes_on(got, 0, 16);
+        for (int pad = 0; pad < 16; pad++) { due[pad] = 0; for (int s = 0; s < 32; s++) due[pad] += 2 * (grid[pad][s] > 0); }
+        CHECK(!memcmp(got, due, sizeof got), "groove %d: turning Timing lost or doubled a hit", g + 1);
+        balance("Timing turned");
+    }
+
+    /* other controls changed while Timing is on: each drum left alone keeps every hit once */
+    for (int g = 0; g < GROOVES; g += 11)
+        for (int ms = -40; ms <= 40; ms += 80) {
+            int got[16];
+            go(p, g);
+            set(p, P_FEEL, 0.1f);
+            set(p, P_TIMING, tm_pos(ms));
+            grid_t grid;
+            grid_of(p, grid);
+            clear_sent();
+            double ppq = 0;
+            for (int b = 0; ppq < 16 - 1e-9; b++) {
+                if (b % 5 == 0) p->setParameter(p, P_TAKE0, tpos(b / 5 % TAKES));
+                block(p, ppq, 1);
+                ppq += BLOCK_PPQ;
+            }
+            stop(p);
+            notes_on(got, 0, 16);
+            for (int pad = 5; pad < 8; pad++) {
+                int due = 0;
+                for (int s = 0; s < 32; s++) due += 2 * (grid[pad][s] > 0);
+                CHECK(got[pad] == due, "groove %d, Timing %d: pad %d sent %d hits of %d while the kick's Take turned", g + 1, ms, pad, got[pad], due);
+            }
+        }
+
+    /* a sequence of one bar, and of three: each bar's own hits, every pass, none doubled at the line */
+    for (int g = 0; g < GROOVES; g += 3)
+        for (int k = 0; k < 6; k++) {
+            int bars = 1 + k / 2 * 2, ms = k % 2 ? 40 : -40, got[16], due[16] = {0};
+            go(p, g);
+            set(p, P_FEEL, 0.1f);
+            set(p, P_TIMING, tm_pos(ms));
+            grid_t grid;
+            grid_of(p, grid);
+            clear_sent();
+            double was = TEMPO;
+            TEMPO = 60 * SR / (128 * 200);   /* 200 whole blocks a beat */
+            for (int pass = 0; pass < 3; pass++) for (int b = 0; b < bars * 800; b++) block(p, b / 200.0, 1);
+            stop(p);
+            TEMPO = was;
+            notes_on(got, -1, 99);
+            for (int pad = 0; pad < 16; pad++) for (int s = 0; s < bars * 16; s++) due[pad] += 3 * (grid[pad][s % 32] > 0);
+            CHECK(!memcmp(got, due, sizeof got), "groove %d, Timing %d, looping %d bars: a hit lost or doubled", g + 1, ms, bars);
+        }
+
+    /* the same round a loop that ends inside a block, as 2 bars at 120 BPM do: the block that reaches the loop runs past
+     * it, so what early Timing puts just before the loop has sounded, and must not sound again after it */
+    for (int g = 0; g < GROOVES; g += 7)
+        for (int k = 0; k < 8; k++) {
+            static const int MS[] = {-40, -20, -10, -5, 5, 10, 20, 40};
+            go(p, g);
+            set(p, P_FEEL, k & 1 ? 0.5f : 0.1f);
+            set(p, P_TIMING, tm_pos(MS[k]));
+            clear_sent();
+            double was = TEMPO, last[16], at = 0;
+            TEMPO = g % 2 ? 120 : 93;
+            double step = 128 / SR * TEMPO / 60, pos = 0;
+            for (int i = 0; i < 16; i++) last[i] = -1;
+            grid_t grid;
+            grid_of(p, grid);
+            int twice = 0, got = 0, due = 0, loops = 0;
+            for (int pad = 0; pad < 16; pad++) for (int q = 0; q < 32; q++) due += grid[pad][q] > 0;
+            for (int b = 0; b < 12000; b++) {
+                block(p, pos, 1);
+                const sent_t *s;
+                int c = take_sent(&s);
+                for (int i = 0; i < c; i++) if (s[i].on) {
+                    int pad = s[i].note - 36;
+                    got++;
+                    if (last[pad] >= 0 && at - last[pad] < 0.02) twice++;
+                    last[pad] = at;
+                }
+                clear_sent();
+                at += 128 / SR;
+                pos += step;
+                if (pos >= 8) { pos -= 8; loops++; }
+            }
+            stop(p);
+            TEMPO = was;
+            CHECK(!twice, "groove %d, Timing %d, a loop ending inside a block: %d hits played twice", g + 1, MS[k], twice);
+            CHECK(got >= loops * due && got <= (loops + 1) * due, "groove %d, Timing %d: %d hits in %d loops of %d", g + 1, MS[k], got, loops, due);
+        }
+
+    /* Play pressed part of the way through: a hit on that very 32nd sounds, however early Timing has it */
+    for (int g = 0; g < GROOVES; g += 13)
+        for (int from = 1; from < 16; from++) {
+            go(p, g);
+            set(p, P_TIMING, tm_pos(-40));
+            grid_t grid;
+            grid_of(p, grid);
+            clear_sent();
+            play(p, from * 0.5, 8);
+            stop(p);
+            int got[16], due = 0, all = notes_on(got, 0, 8);
+            for (int pad = 0; pad < 16; pad++) for (int s = from * 2; s < 32; s++) due += grid[pad][s] > 0;
+            CHECK(all == due, "groove %d from beat %g: %d hits of %d", g + 1, from * 0.5 + 1, all, due);
+        }
+
+    /* punch-ins: what each one plays is what it plays with no Timing, every drum but the kick moved. Pressed well
+     * ahead, and 5 to 35 ms ahead of its 16th with Timing early, where the 16th is due already: nothing lost, no drum twice. */
+    for (int g = 0; g < GROOVES; g += 5)
+        for (int k = 0; k < NFX; k++) {
+            static exp_t hit[2][4096];
+            int n[2];
+            for (int ms = -40; ms <= 40; ms += 80) {
+                for (int t = 0; t < 2; t++) {
+                    go(p, g);
+                    set(p, P_FEEL, 0.1f);
+                    set(p, P_TIMING, tm_pos(t ? ms : 0));
+                    clear_sent();
+                    act_t a[] = {{3.6, FX_PAD[k], 1}, {7.6, FX_PAD[k], 0}};
+                    play_acts(p, a, 2, 12.5);
+                    stop(p);
+                    const sent_t *s;
+                    int c = take_sent(&s);
+                    n[t] = 0;
+                    for (int i = 0; i < c; i++) if (s[i].on && s[i].ppq < 12 - 1e-6) hit[t][n[t]++] = (exp_t){s[i].ppq, s[i].note, s[i].vel};
+                }
+                double lean = ms * 0.002;
+                int grace_vel = k == FX_FLAM;
+                for (int i = 0; i < n[0]; i++) {
+                    double t = hit[0][i].t, bar = floor((t + 1e-9) / 4) * 4;
+                    if (hit[0][i].note == 40) continue;
+                    int grace = grace_vel && hit[0][i].note == 41 && fabs(t * 4 - lround(t * 4)) > 0.01;
+                    if (grace) { bar = floor((t + 0.05 + 1e-9) / 4) * 4; t += 0.05; }   /* it follows its snare */
+                    t = fmin(fmax(t + lean, bar), bar + 4 - 1.0 / 96) - (grace ? 0.05 : 0);
+                    hit[0][i].t = t;
+                }
+                qsort(hit[0], n[0], sizeof(exp_t), cmp_exp);
+                qsort(hit[1], n[1], sizeof(exp_t), cmp_exp);
+                int i = 0;
+                if (n[0] == n[1]) while (i < n[0] && fabs(hit[0][i].t - hit[1][i].t) < 1e-6 && hit[0][i].vel == hit[1][i].vel) i++;
+                CHECK(n[0] == n[1] && i == n[0], "groove %d, %s, Timing %d: %d hits against %d, first wrong %d (%.4f %d, %.4f %d)", g + 1, FX_NAME[k], ms, n[1], n[0], i,
+                      hit[0][i].t, hit[0][i].note, hit[1][i].t, hit[1][i].note);
+            }
+            for (int early = 5; early <= (k == FX_FLAM ? 55 : 35); early += 10) {
+                int count[2][16], twice = 0;
+                for (int t = 0; t < 2; t++) {
+                    go(p, g);
+                    set(p, P_TIMING, tm_pos(t ? -40 : 0));
+                    clear_sent();
+                    act_t a[] = {{2.25 + g % 4 * 0.25 - early * 0.002, FX_PAD[k], 1}};
+                    play_acts(p, a, 1, 3.9);
+                    stop(p);
+                    notes_on(count[t], 0, 9);
+                    const sent_t *s;
+                    int c = take_sent(&s);
+                    double last[16];
+                    for (int i = 0; i < 16; i++) last[i] = -1;
+                    for (int i = 0; t && i < c; i++) if (s[i].on) { twice |= s[i].ppq - last[s[i].note - 36] < (k == FX_FLAM ? 0.0499 : 0.07); last[s[i].note - 36] = s[i].ppq; }
+                }
+                int lost = 0;
+                for (int i = 0; i < 16; i++) lost |= k != FX_FLAM /* its grace can be due before the press */ && k != FX_CUT && k != FX_DROP && k != FX_STRIP && k != FX_HALF && k != FX_REP4 && k != FX_REP8 && count[1][i] < count[0][i];
+                CHECK(!lost && !twice, "groove %d, %s pressed %d ms ahead with Timing early: %s", g + 1, FX_NAME[k], early, twice ? "a drum twice" : "a hit lost");
+            }
+        }
+    balance("punch-ins with Timing");
+
+    /* saved and opened: a shorter chunk, 1.6.1's, means none */
+    set(p, P_TIMING, tm_pos(-23));
+    state_t st = state_of(p);
+    CHECK(st.version == 4 && st.timing == tm_pos(-23), "the chunk holds Timing %g", st.timing);
+    AEffect *q = entry(host);
+    CHECK(q->dispatcher(q, 24, 0, sizeof st, &st, 0) == 1 && q->getParameter(q, P_TIMING) == tm_pos(-23), "Timing wasn't restored");
+    display(q, P_TIMING, buf);
+    CHECK(!strcmp(buf, "23 ms early"), "restored as %s", buf);
+    CHECK(q->dispatcher(q, 24, 0, sizeof st - sizeof st.timing, &st, 0) == 1 && q->getParameter(q, P_TIMING) == 0.5f, "a 1.6.1 chunk left Timing on");
+    play_and_check(q, "a 1.6.1 chunk");
+    q->dispatcher(q, 1, 0, 0, NULL, 0);
+
+    /* ten back, ten on and Jolt, from every groove: where they land, the drums clean, Feel and Timing kept, MPC told */
+    int seen[GROOVES] = {0}, jolts = 0;
+    for (int g = 0; g < GROOVES; g++)
+        for (int k = 0; k < 3; k++) {
+            go(p, g);
+            set(p, P_FEEL, 0.7f);
+            set(p, P_TIMING, tm_pos(9));
+            for (int i = P_TAKE0; i < NPARAMS; i++) set(p, i, 0.9f);
+            told[P_BACK10 + k] = 1;   /* what the MPC keeps when a button goes down */
+            set(p, P_BACK10 + k, 1);
+            int to = groove_of(p);
+            CHECK(k == 2 ? to != g : to == (g + (k ? 10 : 90)) % 100, "%s from groove %d went to %d", more[k + 1], g + 1, to + 1);
+            CHECK(told[P_GROOVE] == groove_pos(to) && p->getParameter(p, P_GROOVE) == groove_pos(to), "%s: MPC was told Groove is %g", more[k + 1], told[P_GROOVE]);
+            CHECK(told[P_BACK10 + k] == 0 && p->getParameter(p, P_BACK10 + k) == 0, "%s stayed down", more[k + 1]);
+            for (int d = 0; d < 4; d++) {
+                CHECK(told[P_TAKE0 + d] == 0.5f / TAKES && told[P_DENS0 + d] == 3.5f / 7 && told[P_MUTE0 + d] == 0, "%s didn't clean drum %d", more[k + 1], d);
+                display(p, P_TAKE0 + d, buf);
+                CHECK(!strcmp(buf, "Original"), "%s left take %s", more[k + 1], buf);
+            }
+            display(p, P_FEEL, buf);
+            CHECK(!strcmp(buf, "Sloppy"), "%s moved Feel to %s", more[k + 1], buf);
+            display(p, P_TIMING, buf);
+            CHECK(!strcmp(buf, "9 ms late"), "%s moved Timing to %s", more[k + 1], buf);
+            CHECK(!pictures_off(p) && !lanes_off(p), "%s: the screen is behind", more[k + 1]);
+            set(p, P_BACK10 + k, 0);   /* the button let go: nothing */
+            CHECK(groove_of(p) == to, "%s let go moved again", more[k + 1]);
+            if (k == 2) { jolts += !seen[to]; seen[to] = 1; }
+        }
+    CHECK(jolts > 45, "a hundred Jolts reached %d grooves", jolts);
+    /* ten ons come home; ten backs too */
+    for (int k = 0; k < 2; k++) { go(p, 37); for (int i = 0; i < 10; i++) set(p, P_BACK10 + k, 1); CHECK(groove_of(p) == 37, "ten of %s end on %d", more[k + 1], groove_of(p) + 1); }
+    /* the very first thing pressed on a new Frank counts; what MPC does on opening doesn't undo it */
+    for (int k = 0; k < 3; k++) {
+        q = entry(host);
+        block(q, 0, 0);
+        int g = groove_of(q);
+        set(q, P_BACK10 + k, 1);
+        int to = groove_of(q);
+        CHECK(to != g, "the first %s was lost", more[k + 1]);
+        set(q, P_TAKE0, tpos(5));
+        float v = q->getParameter(q, P_GROOVE);
+        v += v < 0.5f ? 0.0101f : -0.0101f;
+        set(q, P_GROOVE, v);
+        to = groove_of(q);
+        display(q, P_TAKE0, buf);
+        CHECK(!strcmp(buf, "Original"), "after %s, the next groove on the dial kept %s", more[k + 1], buf);
+        set(q, P_TAKE0, tpos(5));
+        for (int end = 0; end < 2; end++) { set(q, P_GROOVE, end); set(q, P_GROOVE, v); }
+        display(q, P_TAKE0, buf);
+        CHECK(groove_of(q) == to && !strcmp(buf, "Take 5"), "after %s, a touch on Groove left groove %d and %s", more[k + 1], groove_of(q) + 1, buf);
+        q->dispatcher(q, 1, 0, 0, NULL, 0);
+    }
+    /* a sudden end, then a tap within the second: the tap's groove stays, whatever Groove is sent next */
+    go(p, 1);
+    set(p, P_TAKE0, tpos(6));
+    set(p, P_GROOVE, 0);           /* groove 2 to 1, which might be a touch */
+    set(p, P_ON10, 1);
+    CHECK(groove_of(p) == 10, "On 10 from a sudden end went to %d", groove_of(p) + 1);
+    set(p, P_GROOVE, groove_pos(1));
+    display(p, P_TAKE0, buf);
+    CHECK(!strcmp(buf, "Original"), "an old end brought back %s after a tap", buf);
+    /* the same while it plays, and a tap mid-hit leaves nothing sounding */
+    clear_sent();
+    double ppq = 0;
+    for (int b = 0; b < 4000; b++) { if (b % 97 == 0) p->setParameter(p, P_BACK10 + b / 97 % 3, 1); block(p, ppq, 1); ppq += BLOCK_PPQ; }
+    stop(p);
+    balance("taps while playing");
+    p->dispatcher(p, 1, 0, 0, NULL, 0);
 }
 
 int main(int argc, char **argv) {
@@ -799,6 +1492,8 @@ int main(int argc, char **argv) {
     stop(fx);
     balance("count-in");
 
+    check_count_in(entry);
+
     /* Saving: version 4 is every knob, and restores into a fresh instance playing the same notes. */
     set(fx, P_TAKE0 + 2, tpos(7));
     set(fx, P_DENS0 + 3, 1.5f / 7);
@@ -1199,6 +1894,8 @@ int main(int argc, char **argv) {
         }
         p->dispatcher(p, 1, 0, 0, NULL, 0);
     }
+
+    since_17(entry);
 
     fx->dispatcher(fx, 1, 0, 0, NULL, 0);
     fx2->dispatcher(fx2, 1, 0, 0, NULL, 0);

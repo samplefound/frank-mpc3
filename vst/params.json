@@ -1,6 +1,6 @@
 {
   "name": "Frank",
-  "_comment": "Mirrors PARAM_NAME[] in generate_vst.c. The list order is the VST parameter index: never reorder, only append, or saved projects load the wrong values. The page is written by tools/make_skin.py and tools/make_art.py from tools/layout.py.",
+  "_comment": "Mirrors PARAM_NAME[] in generate_vst.c. The list order is the VST parameter index: never reorder, only append, or saved projects load the wrong values. The page is written by tools/make_skin.py and tools/make_art.py from tools/layout.py. Indices 14 to 87 are display values the plugin sets itself and are not listed, so the controls since 1.7 carry their index.",
   "params": [
     {
       "key": "groove",
@@ -112,6 +112,31 @@
     {
       "key": "ghosts_mute",
       "name": "Ghosts Mute",
+      "button": true
+    },
+    {
+      "key": "timing",
+      "index": 88,
+      "name": "Timing",
+      "positions": 81,
+      "zero": "40 ms early"
+    },
+    {
+      "key": "back_10",
+      "index": 89,
+      "name": "Back 10",
+      "button": true
+    },
+    {
+      "key": "on_10",
+      "index": 90,
+      "name": "On 10",
+      "button": true
+    },
+    {
+      "key": "jolt",
+      "index": 91,
+      "name": "Jolt",
       "button": true
     }
   ]
